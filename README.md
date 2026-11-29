@@ -9,7 +9,7 @@ The [demo deck](https://talk.chaoxu.prof/xarp/) shows editing, drawing, mathemat
 Install Node.js 24 or 26, then install the release package in your project:
 
 ```sh
-npm install --save-dev https://github.com/chaoxu/xarp/releases/download/v0.2.2/chaoxu-xarp-0.2.2.tgz
+npm install --save-dev https://github.com/chaoxu/xarp/releases/download/v0.2.3/chaoxu-xarp-0.2.3.tgz
 ```
 
 Write `slides.md`:

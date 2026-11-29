@@ -1,18 +1,40 @@
 {
   "name": "@chaoxu/xarp",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Marp presentations with visual editing, drawing, and narrated Watch Mode",
   "license": "MIT",
   "type": "module",
-  "engines": { "node": ">=24" },
-  "bin": { "xarp": "lib/cli.js" },
+  "engines": {
+    "node": ">=24"
+  },
+  "bin": {
+    "xarp": "lib/cli.js"
+  },
   "exports": {
-    ".": { "types": "./lib/index.d.ts", "import": "./lib/index.js" },
-    "./plugins": { "types": "./lib/plugins/index.d.ts", "import": "./lib/plugins/index.js" },
-    "./editor": { "types": "./lib/editor/server.d.ts", "import": "./lib/editor/server.js" },
+    ".": {
+      "types": "./lib/index.d.ts",
+      "import": "./lib/index.js"
+    },
+    "./plugins": {
+      "types": "./lib/plugins/index.d.ts",
+      "import": "./lib/plugins/index.js"
+    },
+    "./editor": {
+      "types": "./lib/editor/server.d.ts",
+      "import": "./lib/editor/server.js"
+    },
     "./themes/*": "./themes/*"
   },
-  "files": ["lib", "themes", "examples/basic/slides.md", "examples/basic/assets", "examples/basic/xarp.config.mjs", "docs", "LICENSE", "THIRD_PARTY_NOTICES.md"],
+  "files": [
+    "lib",
+    "themes",
+    "examples/basic/slides.md",
+    "examples/basic/assets",
+    "examples/basic/xarp.config.mjs",
+    "docs",
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "scripts": {
     "build": "tsc && node scripts/build-browser.mjs",
     "test": "vitest run",
@@ -21,9 +43,21 @@
     "example": "node lib/cli.js build --config examples/basic/xarp.config.mjs",
     "prepack": "npm run build"
   },
-  "publishConfig": { "access": "public" },
-  "repository": { "type": "git", "url": "git+https://github.com/chaoxu/xarp.git" },
-  "keywords": ["marp", "markdown", "presentation", "slides", "drawing", "editor"],
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chaoxu/xarp.git"
+  },
+  "keywords": [
+    "marp",
+    "markdown",
+    "presentation",
+    "slides",
+    "drawing",
+    "editor"
+  ],
   "dependencies": {
     "@marp-team/marp-cli": "4.5.1",
     "@marp-team/marp-core": "4.4.0",
