@@ -10,6 +10,44 @@ import { clamp, ease, lerp, palette, seg as segProgress } from "./diagrams.js";
 import { createSvgMarks, parseRgb, resolveRoleColor } from "./marks.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+const WARMED_FONT_DOCS = new WeakSet();
+const CORE_STAGE_FONTS = [
+  ['400 16px "IBM Plex Sans"', "A"],
+  ['500 16px "IBM Plex Sans"', "A"],
+  ['600 16px "IBM Plex Sans"', "A"],
+  ['700 16px "IBM Plex Sans"', "A"],
+  ['400 16px "IBM Plex Math"', "A"],
+];
+const KATEX_STAGE_FONTS = [
+  ["400 16px KaTeX_Main", "A"],
+  ["700 16px KaTeX_Main", "A"],
+  ["italic 400 16px KaTeX_Math", "x"],
+  ["400 16px KaTeX_AMS", "G"],
+  ["400 16px KaTeX_Caligraphic", "Q"],
+  ["400 16px KaTeX_Size1", "("],
+  ["400 16px KaTeX_Size2", "("],
+];
+
+function warmStageFonts(doc, hasKatex, eager = false) {
+  if (!doc || !doc.fonts || typeof doc.fonts.load !== "function" || WARMED_FONT_DOCS.has(doc)) return;
+  WARMED_FONT_DOCS.add(doc);
+  const specs = hasKatex ? CORE_STAGE_FONTS.concat(KATEX_STAGE_FONTS) : CORE_STAGE_FONTS;
+  const run = () => {
+    for (let i = 0; i < specs.length; i++) {
+      try {
+        const p = doc.fonts.load(specs[i][0], specs[i][1]);
+        if (p && typeof p.catch === "function") p.catch(() => {});
+      } catch (_) {}
+    }
+  };
+  if (eager || typeof window === "undefined") {
+    run();
+  } else if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(run, { timeout: 250 });
+  } else {
+    window.setTimeout(run, 30);
+  }
+}
 
 const SERIF_FONT = '"IBM Plex Serif", "STIX Two Text", "Songti SC", "Hiragino Mincho ProN", Georgia, serif';
 const CLASSICAL_FONT = 'Baskerville, "Palatino Linotype", Palatino, "Hoefler Text", Georgia, "Songti SC", serif';
@@ -807,6 +845,12 @@ export function mountCraftStage(containerEl, spec = {}) {
   };
 
   if (hasWin) {
+    const isParentActive = Boolean(
+      parentSection &&
+      parentSection.closest &&
+      parentSection.closest("svg[data-marpit-svg]")?.classList?.contains("bespoke-marp-active")
+    );
+    warmStageFonts(doc, Boolean(spec.katex || window.katex), !parentSection || isParentActive);
     fit();
     window.addEventListener("resize", fit);
     window.addEventListener("chao-theme-change", onTheme);
