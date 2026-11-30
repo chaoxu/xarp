@@ -1886,8 +1886,8 @@ export function buildPanelSpec(x, y, w, h, G, opts = {}) {
 
   // Default Swiss / hairline / scroll cell / dashed panel:
   // Filled blocks in the standard Swiss grammar render as pure flat surfaces without borders;
-  // unfilled frames (e.g. annotate box), cells, dashed regions, and explicit opts.bordered keep their stroke.
-  const emitStroke = !G.isSwiss || !hasFill || isCell || Boolean(dashed) || Boolean(opts.bordered);
+  // unfilled frames (e.g. annotate box), cells, and explicit opts.bordered keep their stroke.
+  const emitStroke = !G.isSwiss || !hasFill || isCell || Boolean(opts.bordered);
   if (hasFill) {
     const extra = G.multiply && !isSolidAccent && colorDistSqRgb(parseRgb(fill, [128, 128, 128]), G.bgRgb) > 64 ? { style: "mix-blend-mode:multiply" } : null;
     out.push(mkFillRect(f2(x), f2(y), f2(w), f2(h), extra));
