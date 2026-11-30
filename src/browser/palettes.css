@@ -733,9 +733,12 @@ html[data-xarp-color-scheme="manga"] svg[data-marpit-svg] > foreignObject > sect
   font-weight: 700;
   letter-spacing: -0.025em;
 }
-html[data-xarp-color-scheme="manga"] svg[data-marpit-svg] > foreignObject > section :where(.pf-slide-panel, .pf-slide-theorem, pre, :not(pre) > code, th) {
+html[data-xarp-color-scheme="manga"] svg[data-marpit-svg] > foreignObject > section :where(.pf-slide-panel, .pf-slide-theorem, pre, blockquote, :not(pre) > code, th) {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='7'%3E%3Crect width='7' height='7' fill='%23ffffff'/%3E%3Ccircle cx='3.5' cy='3.5' r='0.85' fill='%23080808'/%3E%3C/svg%3E") !important;
   border-color: #080808 !important;
+}
+html[data-xarp-color-scheme="manga"] svg[data-marpit-svg] > foreignObject > section :where(.pf-slide-panel, .pf-slide-theorem, pre, blockquote) {
+  border: 1.5px solid #080808 !important;
 }
 
 /* Tighten advance-width slightly on wide fixed-pitch schemes so titles/prose do not wrap early. */

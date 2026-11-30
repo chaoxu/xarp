@@ -1884,12 +1884,15 @@ export function buildPanelSpec(x, y, w, h, G, opts = {}) {
     return out;
   }
 
-  // Default hairline / scroll cell / dashed panel
+  // Default Swiss / hairline / scroll cell / dashed panel:
+  // Filled blocks in the standard Swiss grammar render as pure flat surfaces without borders;
+  // unfilled frames (e.g. annotate box), cells, dashed regions, and explicit opts.bordered keep their stroke.
+  const emitStroke = !G.isSwiss || !hasFill || isCell || Boolean(dashed) || Boolean(opts.bordered);
   if (hasFill) {
     const extra = G.multiply && !isSolidAccent && colorDistSqRgb(parseRgb(fill, [128, 128, 128]), G.bgRgb) > 64 ? { style: "mix-blend-mode:multiply" } : null;
     out.push(mkFillRect(f2(x), f2(y), f2(w), f2(h), extra));
   }
-  if (hasStroke) {
+  if (hasStroke && emitStroke) {
     const sa = { x: f2(x), y: f2(y), width: f2(w), height: f2(h), fill: "none", stroke, "stroke-width": f2(sw) };
     if (dashed) sa["stroke-dasharray"] = dashed;
     else if (progress < 0.999) {
@@ -2812,14 +2815,17 @@ export function buildPlaqueSpec(x, y, w, h, G, opts = {}) {
     fill: opts.fill || G.P.surface,
     stroke: opts.stroke || G.P.grid,
     strokeWidth: opts.strokeWidth ?? 1.4,
+    bordered: opts.bordered,
     progress: opts.progress,
     fillOpacity: opts.fillOpacity,
     seed,
   })];
-  if (side === "top") {
-    out.push(...buildRegionSpec([[x, y], [x + w, y], [x + w, y + barThick], [x, y + barThick]], G, { fill: accentCol, weight: "solid", stroke: "none", seed: seed + 1 }));
-  } else {
-    out.push(...buildRegionSpec([[x, y], [x + barThick, y], [x + barThick, y + h], [x, y + h]], G, { fill: accentCol, weight: "solid", stroke: "none", seed: seed + 1 }));
+  if (!G.isSwiss || opts.accentBar) {
+    if (side === "top") {
+      out.push(...buildRegionSpec([[x, y], [x + w, y], [x + w, y + barThick], [x, y + barThick]], G, { fill: accentCol, weight: "solid", stroke: "none", seed: seed + 1 }));
+    } else {
+      out.push(...buildRegionSpec([[x, y], [x + barThick, y], [x + barThick, y + h], [x, y + h]], G, { fill: accentCol, weight: "solid", stroke: "none", seed: seed + 1 }));
+    }
   }
   return out;
 }
@@ -2827,7 +2833,7 @@ export function buildPlaqueSpec(x, y, w, h, G, opts = {}) {
 export function buildDocCardSpec(x, y, w, h, G, opts = {}) {
   const seed = hashSeed(opts.seed ?? anchorSeed4(0x646f63, x, y, w, h));
   const stroke = opts.stroke || resolveRoleColor(G, opts.role || "muted");
-  const fill = opts.fill || G.P.paper || G.P.bg;
+  const fill = opts.fill || (G.isSwiss ? G.P.surface : (G.P.paper || G.P.bg));
   const stack = Math.max(0, Math.min(4, Math.floor(Number(opts.stackDepth ?? 0))));
   const out = [];
   for (let s = stack; s >= 1; s--) {
@@ -2966,7 +2972,7 @@ export function buildGraphSpec(graph, G, opts = {}) {
     const nSeed = baseSeed + 500 + nIdx * 19;
     if (nd.shape === "box" || (nd.w && nd.h)) {
       const w = Number(nd.w || 64), h = Number(nd.h || 32);
-      out.push(...buildPanelSpec(nd.x - w * 0.5, nd.y - h * 0.5, w, h, G, { role, fill: fillCol, stroke: strokeCol, strokeWidth: nd.strokeWidth ?? 1.7, opacity: nOp, seed: nSeed }));
+      out.push(...buildPanelSpec(nd.x - w * 0.5, nd.y - h * 0.5, w, h, G, { role, fill: fillCol, stroke: strokeCol, strokeWidth: nd.strokeWidth ?? 1.7, bordered: Boolean(nd.hollow || nd.bordered), opacity: nOp, seed: nSeed }));
     } else {
       const r = Number(nd.r ?? 8);
       out.push(...buildDotSpec(nd.x, nd.y, r, G, { role, fill: fillCol, stroke: strokeCol, strokeWidth: nd.strokeWidth ?? 1.6, hollow: nd.hollow, labelInside: Boolean(nd.labelInside || nd.status || r >= 12), opacity: nOp, seed: nSeed }));
@@ -3003,7 +3009,7 @@ export function buildTapeSpec(x, y, cells = [], G, opts = {}) {
     if (Math.abs(cw - ch) < 0.5) {
       out.push(...buildPanelSpec(cx, cy, cw, ch, G, { isCell: true, role, fill, stroke, strokeWidth: st === "active" ? 2.1 : 1.5, opacity: cOp, seed: seed + i * 7 }));
     } else {
-      out.push(...buildPanelSpec(cx, cy, cw, ch, G, { role, fill, stroke, strokeWidth: st === "active" ? 2.1 : 1.5, opacity: cOp, seed: seed + i * 7 }));
+      out.push(...buildPanelSpec(cx, cy, cw, ch, G, { bordered: true, role, fill, stroke, strokeWidth: st === "active" ? 2.1 : 1.5, opacity: cOp, seed: seed + i * 7 }));
     }
     if (st === "pruned") {
       out.push(...buildGlyphSpec("cross", cx + cw * 0.5, cy + ch * 0.5, G, { size: Math.min(cw, ch) * 0.55, role: "caveat", seed: seed + i * 7 + 3 }));
@@ -4678,7 +4684,8 @@ export function hydrateSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
   const G = marks.syncGrammar(grammarOverrides);
   const hasCustomColorMap = Boolean(grammarOverrides && grammarOverrides.mapColor);
 
-  if (G.isSwiss && !G.isDark && !hasCustomColorMap && snapshots.every((s) => s.origClone)) {
+  const hasPanelSnapshot = snapshots.some((s) => s.attrs["data-pf-mark"] === "panel");
+  if (G.isSwiss && !G.isDark && !hasCustomColorMap && !hasPanelSnapshot && snapshots.every((s) => s.origClone)) {
     if (svgEl.__pfHydratedKey === "__swiss_native__") return;
     for (let i = 0; i < snapshots.length; i++) {
       const snap = snapshots[i];

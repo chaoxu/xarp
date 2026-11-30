@@ -51,7 +51,7 @@ section.pf-slide.chapter p { font-size: 34px; max-width: 820px; }
 section.pf-slide.chapter .xarp-section-nav { background: var(--pf-slide-surface); color: var(--pf-slide-fg); }
 section.pf-slide pre {
   background: var(--pf-slide-surface);
-  border: 1px solid var(--pf-slide-border);
+  border: 0;
   padding: 26px 30px;
   font-size: 24px;
   line-height: 1.55;
@@ -71,11 +71,11 @@ section.pf-slide.background .hint { border: 0; max-width: 500px; }
 section.pf-slide.edit-text h1 + p { font-size: 58px; line-height: 1.2; margin-top: 45px; max-width: 980px; }
 section.pf-slide .exercise { font-size: 26px; max-width: 900px; margin-top: 36px; }
 section.pf-slide .stage { position: relative; height: 335px; flex-shrink: 0; }
-section.pf-slide .piece { position: absolute; box-sizing: border-box; padding: 22px 26px; border: 1px solid var(--pf-slide-rule); background: var(--pf-slide-surface); }
+section.pf-slide .piece { position: absolute; box-sizing: border-box; padding: 22px 26px; border: 0; background: var(--pf-slide-surface); }
 section.pf-slide .piece h2 { font-size: 32px; margin-bottom: 12px; }
 section.pf-slide .piece p { font-size: 24px; margin: 0; }
 section.pf-slide .piece-a { left: 12px; top: 18px; width: 285px; height: 160px; }
-section.pf-slide .piece-b { left: 378px; top: 92px; width: 320px; height: 165px; border-top: 4px solid var(--pf-slide-info); }
+section.pf-slide .piece-b { left: 378px; top: 92px; width: 320px; height: 165px; }
 section.pf-slide .piece-c { left: 770px; top: 30px; width: 290px; height: 210px; }
 section.pf-slide .diagram { width: 980px; height: 310px; align-self: center; }
 section.pf-slide .route { width: 1040px; height: 340px; align-self: center; }

@@ -270,15 +270,27 @@ section.pf-slide .pf-zh-hc .katex .cjk_fallback,
   align-items: start;
 }
 
-.pf-slide-panel,
-.pf-slide-theorem {
-  padding: 1em 1.1em;
-  border: var(--pf-slide-border-width) solid var(--pf-slide-rule);
+section.pf-slide pre,
+.pf-slides pre {
+  padding: 0.85em 1em;
+  border: 0;
+  background-color: var(--pf-slide-surface);
+  overflow-x: auto;
+}
+
+section.pf-slide blockquote,
+.pf-slides blockquote {
+  margin: 0.55em 0;
+  padding: 0.85em 1.1em;
+  border: 0;
   background-color: var(--pf-slide-surface);
 }
 
+.pf-slide-panel,
 .pf-slide-theorem {
-  border-inline-start: 3px solid var(--pf-slide-accent);
+  padding: 1em 1.1em;
+  border: 0;
+  background-color: var(--pf-slide-surface);
 }
 
 .pf-slide-kicker,
