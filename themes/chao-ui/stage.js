@@ -148,14 +148,26 @@ function applyTexColorMap(tex, t2c, G, mapColor) {
   });
 }
 
-function renderMathMixedText(el, rawText, katexRef, G = null, mapColor = null, t2c = null) {
-  while (el.firstChild) el.removeChild(el.firstChild);
+function renderMathMixedText(el, rawText, katexRef, G = null, mapColor = null, t2c = null, cache = null, cacheKey = "") {
   const doc = el.ownerDocument;
   const s = String(rawText ?? "");
   const kz = katexRef || (typeof globalThis !== "undefined" ? globalThis.katex : null);
   if (!s.includes("$") || !kz || typeof kz.render !== "function") {
+    while (el.firstChild) el.removeChild(el.firstChild);
     el.textContent = s.replace(/\\\$/g, "$");
     return;
+  }
+  const canCache = Boolean(
+    cache && cacheKey &&
+    typeof doc.createDocumentFragment === "function" &&
+    typeof el.replaceChildren === "function"
+  );
+  if (canCache) {
+    const hit = cache.get(cacheKey);
+    if (hit) {
+      el.replaceChildren(hit.cloneNode(true));
+      return;
+    }
   }
   const macros = G ? {
     "\\pfprimary": `\\textcolor{${toKatexHex(resolveColorOrRole(G, "primary", mapColor))}}{#1}`,
@@ -165,6 +177,10 @@ function renderMathMixedText(el, rawText, katexRef, G = null, mapColor = null, t
     "\\pfink": `\\textcolor{${toKatexHex(resolveColorOrRole(G, "ink", mapColor))}}{#1}`,
   } : undefined;
   const parts = s.split(/(?<!\\)\$/);
+  const target = canCache ? doc.createDocumentFragment() : el;
+  if (!canCache) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i];
     if (!part) continue;
@@ -175,7 +191,12 @@ function renderMathMixedText(el, rawText, katexRef, G = null, mapColor = null, t
     } else {
       span.textContent = part.replace(/\\\$/g, "$");
     }
-    el.appendChild(span);
+    target.appendChild(span);
+  }
+  if (canCache) {
+    if (cache.size >= 256) cache.clear();
+    cache.set(cacheKey, target.cloneNode(true));
+    el.replaceChildren(target);
   }
 }
 
@@ -190,6 +211,7 @@ const ALIGN_Y = { top: 0, middle: 50, center: 50, bottom: 100 };
 export function createLabelLayer(overlayEl, opts = {}) {
   const doc = overlayEl.ownerDocument;
   const pool = new Map();
+  const mathCache = new Map();
   let frameId = 0;
   let curG = opts.grammar || null;
   let mapColor = opts.mapColor || null;
@@ -274,7 +296,7 @@ export function createLabelLayer(overlayEl, opts = {}) {
       entry.t2c = nextT2c;
       entry.mathColorSig = nextMathSig;
       if (nextPlain) el.textContent = String(text);
-      else renderMathMixedText(el, text, opts.katex, curG, mapColor, nextT2c);
+      else renderMathMixedText(el, text, opts.katex, curG, mapColor, nextT2c, mathCache, `${text}\0${nextMathSig}`);
     }
     if (!el.style) return;
     const fs = Number((cfg && (cfg.size ?? cfg.fs)) || entry.size || 16);
@@ -361,8 +383,10 @@ export function createLabelLayer(overlayEl, opts = {}) {
   }
 
   function place(key, text, x, y, opacity = 1, cfg = {}) {
+    const op = clamp(opacity ?? 1, 0, 1);
+    if (op < 0.003) return pool.get(key) || null;
     const entry = get(key, text, cfg);
-    return placeEntry(entry, x, y, opacity, cfg);
+    return placeEntry(entry, x, y, op, cfg);
   }
 
   function end() {
@@ -576,10 +600,11 @@ export function createStageTimeline(opts = {}) {
               return;
             }
             if (!wasActive || exitedWatch || stepIdx !== lastFragCount) {
+              const enteringAtStart = !wasActive && !exitedWatch && stepIdx === 0;
+              const steppedForward = wasActive && !exitedWatch && lastFragCount >= 0 && stepIdx === lastFragCount + 1;
               wasActive = true;
-              const steppedForward = !exitedWatch && lastFragCount >= 0 && stepIdx === lastFragCount + 1;
               lastFragCount = stepIdx;
-              if (prefersReduced || isEdit || exitedWatch || (!steppedForward && stepIdx > 0)) snapSegment(stepIdx);
+              if (prefersReduced || isEdit || exitedWatch || (!enteringAtStart && !steppedForward)) snapSegment(stepIdx);
               else playSegment(stepIdx);
             }
           };
