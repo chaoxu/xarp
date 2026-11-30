@@ -223,6 +223,11 @@ body.xarp-edit-active .xarp-editor-drawer.is-open { display: flex; }
   outline: none;
 }
 
+body:is([data-bespoke-view="presenter"], [data-bespoke-view="next"], [data-bespoke-view="overview"]) :is(.xarp-editor-toolbar, .xarp-editor-overlay, .xarp-editor-drawer, .xarp-editor-svg-input, .moveable-control-box),
+body:has(.bespoke-marp-overview[data-open="1"]) :is(.xarp-editor-toolbar, .xarp-editor-overlay, .xarp-editor-drawer, .xarp-editor-svg-input, .moveable-control-box) {
+  display: none !important;
+}
+
 @media print {
   .xarp-editor-toolbar, .xarp-editor-overlay,
   .xarp-editor-drawer, .xarp-editor-svg-input, .moveable-control-box {

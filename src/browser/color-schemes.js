@@ -1,10 +1,10 @@
 import { COLOR_SCHEMES, isColorScheme } from '../color-schemes.js';
-import { syncSlideMarks } from './marks.js';
+import { syncSlideMarks } from './marks-lib.js';
 
 const meta = JSON.parse(document.getElementById('xarp-meta').textContent);
 const options = meta.plugins['color-schemes'];
 const root = document.documentElement;
-let authored = root.dataset.xarpColorScheme ?? 'default';
+let authored = isColorScheme(root.dataset.xarpColorScheme) ? root.dataset.xarpColorScheme : 'default';
 const storageKey = 'xarp:palette:' + JSON.stringify([location.pathname, meta.deckId ?? meta.sourceFile, meta.viewId]);
 const persist = options?.persist !== false;
 
@@ -62,7 +62,12 @@ const pendingFrames = new Set();
 const boundFrames = new WeakSet();
 let frameIdleHandle = 0;
 let frameIdleIsRic = false;
-let frameObserverInstalled = false;
+let frameObserver = null;
+
+function presentationVisible() {
+  return !['presenter', 'next', 'overview'].includes(document.body.dataset.bespokeView)
+    && !document.querySelector('.bespoke-marp-overview[data-open="1"]');
+}
 
 function bindSlideFrames(scope = document) {
   const frames = scope === document
@@ -89,22 +94,35 @@ function applyFrameScheme(frame, selected) {
   delete frame.__xarpPendingScheme;
   pendingFrames.delete(frame);
   try {
-    if (frame.contentDocument?.documentElement) {
-      if (selected === 'default') {
-        delete frame.contentDocument.documentElement.dataset.xarpColorScheme;
-        delete frame.contentDocument.documentElement.dataset.pfStyle;
-      } else {
-        frame.contentDocument.documentElement.dataset.xarpColorScheme = selected;
-        frame.contentDocument.documentElement.dataset.pfStyle = selected;
-      }
+    const doc = frame.contentDocument;
+    const docEl = doc?.documentElement;
+    if (!docEl || doc.readyState === 'loading') return;
+    if (frame.__xarpAppliedDoc === doc && frame.__xarpAppliedScheme === selected) return;
+    const existing = docEl.dataset.xarpColorScheme || docEl.dataset.pfStyle || 'default';
+    const alreadyInherited = frame.__xarpAppliedDoc !== doc && existing === selected;
+    if (selected === 'default') {
+      delete docEl.dataset.xarpColorScheme;
+      delete docEl.dataset.pfStyle;
+    } else {
+      docEl.dataset.xarpColorScheme = selected;
+      docEl.dataset.pfStyle = selected;
     }
-    if (typeof frame.contentWindow?.__setXarpColorScheme === 'function') {
-      frame.contentWindow.__setXarpColorScheme(selected);
+    frame.__xarpAppliedDoc = doc;
+    frame.__xarpAppliedScheme = selected;
+    if (alreadyInherited) return;
+    const win = frame.contentWindow;
+    let calledSetter = false;
+    if (typeof win?.__setXarpColorScheme === 'function') {
+      win.__setXarpColorScheme(selected);
+      calledSetter = true;
     }
-    if (typeof frame.contentWindow?.__setHrsStyle === 'function') {
-      frame.contentWindow.__setHrsStyle(selected);
+    if (typeof win?.__setHrsStyle === 'function') {
+      win.__setHrsStyle(selected);
+      calledSetter = true;
     }
-    frame.contentWindow?.dispatchEvent(new CustomEvent('chao-theme-change', { detail: { scheme: selected } }));
+    if (!calledSetter) {
+      win?.dispatchEvent(new CustomEvent('chao-theme-change', { detail: { scheme: selected } }));
+    }
   } catch { /* Cross-origin embeds keep their own document state. */ }
 }
 
@@ -139,11 +157,10 @@ function scheduleFrameIdle() {
 }
 
 function installFrameSlideObserver() {
-  if (frameObserverInstalled || typeof MutationObserver === 'undefined') return;
+  if (frameObserver || typeof MutationObserver === 'undefined') return;
   const slides = document.querySelectorAll('svg[data-marpit-svg]');
   if (!slides.length) return;
-  frameObserverInstalled = true;
-  const obs = new MutationObserver((records) => {
+  frameObserver = new MutationObserver((records) => {
     for (const rec of records) {
       const slide = rec.target;
       if (!slide.classList?.contains('bespoke-marp-active')) continue;
@@ -152,7 +169,7 @@ function installFrameSlideObserver() {
       }
     }
   });
-  for (const slide of slides) obs.observe(slide, { attributes: true, attributeFilter: ['class'] });
+  for (const slide of slides) frameObserver.observe(slide, { attributes: true, attributeFilter: ['class'] });
 }
 
 function syncSlideFrames(selected) {
@@ -227,7 +244,8 @@ function setDefault(scheme) {
 setDefault(authored);
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', () => {
-    frameObserverInstalled = false;
+    frameObserver?.disconnect();
+    frameObserver = null;
     update();
   }, { once: true });
 }
@@ -253,7 +271,7 @@ document.addEventListener('pointerdown', event => {
 
 window.addEventListener('keydown', event => {
   if (event.metaKey || event.ctrlKey || event.altKey || event.isComposing) return;
-  if (document.body.classList.contains('xarp-drawing-active')) return;
+  if (!presentationVisible() || document.body.classList.contains('xarp-drawing-active')) return;
   const active = document.activeElement;
   if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.tagName === 'SELECT' || active.isContentEditable || active.closest?.('[contenteditable="true"]'))) return;
   if (event.key === 's' || event.key === 'S') {

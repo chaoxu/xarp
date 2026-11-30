@@ -409,6 +409,7 @@ import { contentSections } from '../slide-dom.js';
       for (const attribute of [...section.attributes]) section.removeAttribute(attribute.name);
       for (const [name, value] of rendering.attributes) section.setAttribute(name, value);
       section.innerHTML = rendering.html;
+      window.dispatchEvent(new CustomEvent("xarp-slide-patched", { detail: { section } }));
       activeBaselines.set(index, matchesSaved ? savedBaselines.get(index) : state.baselineId);
       editsBySlide.set(index, new Map(matchesSaved ? [] : state.edits));
       if (state.draft !== null) sourceDrafts.set(index, { markdown: state.draft, original: savedMarkdown(index, state.draft), sourceRevision });
@@ -870,7 +871,7 @@ import { contentSections } from '../slide-dom.js';
   window.addEventListener("mouseup", () => { mouseDown = false; }, true);
 
   function updateSnapping(alt = false) {
-    if (!moveable) return;
+    if (!editActive || !moveable) return;
     const section = activeSection();
     moveable.snappable = snapEnabled && !alt;
     if (!section) return;
@@ -1241,7 +1242,13 @@ import { contentSections } from '../slide-dom.js';
     }
   }
 
+  function presentationVisible() {
+    return !["presenter", "next", "overview"].includes(document.body.dataset.bespokeView)
+      && !document.querySelector('.bespoke-marp-overview[data-open="1"]');
+  }
+
   async function setEditMode(next) {
+    if (next && !presentationVisible()) return;
     if (next) window.dispatchEvent(new CustomEvent("xarp-mode-request", { detail: { mode: "edit" } }));
     editActive = next;
     document.body.classList.toggle("xarp-edit-active", editActive);
@@ -1253,8 +1260,11 @@ import { contentSections } from '../slide-dom.js';
     } else {
       ensureMoveable();
       await probeServer();
-      try { await ensureBaseline(slideIndex()); } catch (error) { setStatus(String(error.message || error), "error"); }
+      if (!editActive) return;
+      try { await ensureBaseline(slideIndex()); } catch (error) { if (!editActive) return; setStatus(String(error.message || error), "error"); }
+      if (!editActive) return;
       if (drawerOpen) await loadSlideSource();
+      if (!editActive) return;
       renderOverlay();
     }
   }
@@ -1318,7 +1328,7 @@ import { contentSections } from '../slide-dom.js';
   // Native image dragging can present an existing image as a dropped file.
   // Moveable owns these gestures; only external files should reach insertion.
   document.addEventListener("dragstart", event => {
-    if (editActive && activeSection()?.contains(event.target) && event.target.closest("img")) event.preventDefault();
+    if (editActive && event.target instanceof Element && activeSection()?.contains(event.target) && event.target.closest("img")) event.preventDefault();
   }, true);
   document.addEventListener("dragover", event => {
     if (editActive && activeSection()?.contains(event.target) && event.dataTransfer?.types.includes("Files")) event.preventDefault();
@@ -1472,7 +1482,7 @@ import { contentSections } from '../slide-dom.js';
   }, true);
 
   document.addEventListener("click", e => {
-    if (editActive && activeSection()?.contains(e.target) && !e.target.closest(NAV_SEL) && e.target.closest("a")) e.preventDefault();
+    if (editActive && e.target instanceof Element && activeSection()?.contains(e.target) && !e.target.closest(NAV_SEL) && e.target.closest("a")) e.preventDefault();
   }, true);
 
   document.addEventListener("input", e => {
@@ -1499,8 +1509,8 @@ import { contentSections } from '../slide-dom.js';
 
   window.addEventListener("keydown", e => {
     const a = document.activeElement;
-    if (e.target.closest?.(".xarp-color-scheme-picker")) return;
-    const typing = a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.isContentEditable || a.closest?.('[contenteditable="true"]'));
+    if (e.target instanceof Element && e.target.closest(".xarp-color-scheme-picker")) return;
+    const typing = a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA" || a.tagName === "SELECT" || a.isContentEditable || a.closest?.('[contenteditable="true"]'));
 
     if (organizer.open) {
       if (e.key === "Escape") { e.preventDefault(); organizer.close(); }
@@ -1519,10 +1529,19 @@ import { contentSections } from '../slide-dom.js';
       return void saveEdits(a === $("te-textarea") ? $("te-textarea").value : undefined);
     }
     if (typing) {
-      if (e.key === "Escape" || (e.key === "Enter" && a === svgInput?.input)) { e.preventDefault(); e.stopPropagation(); stopTextEditing(); }
-      else e.stopPropagation();
+      e.stopPropagation();
+      if (!editActive) return;
+      const editorOwned = a === svgInput?.input
+        || (selectedEl && (a === selectedEl || selectedEl.contains(a)))
+        || drawer.contains(a)
+        || toolbar.contains(a);
+      if (editorOwned && (e.key === "Escape" || (e.key === "Enter" && a === svgInput?.input))) {
+        e.preventDefault();
+        stopTextEditing();
+      }
       return;
     }
+    if (!presentationVisible()) return;
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "e") {
       e.preventDefault(); e.stopPropagation();
       return void setEditMode(!editActive);
@@ -1585,8 +1604,8 @@ import { contentSections } from '../slide-dom.js';
   });
   window.addEventListener("resize", () => { if (editActive) renderOverlay(); });
   updateButtons();
-  if (new URLSearchParams(location.search).get("edit") === "1") {
+  if (new URLSearchParams(location.search).get("edit") === "1" && presentationVisible()) {
     if (document.readyState === "complete") void setEditMode(true);
-    else window.addEventListener("load", () => setEditMode(true));
+    else window.addEventListener("load", () => { if (presentationVisible()) void setEditMode(true); });
   }
 })();

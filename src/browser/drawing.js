@@ -48,7 +48,7 @@ import { contentSection } from '../slide-dom.js';
   }
   const colors = [["Red", "#cf352e"], ["Blue", "#2468c9"], ["Yellow", "#e9ac16"], ["Black", "#111111"], ["White", "#ffffff"]];
   let active = false, current = null, pointer = null, frame = 0;
-  let observedSection = null;
+  let observedSection = null, observedParent = null;
 
   function historyFor(key) {
     if (!histories.has(key)) histories.set(key, window.XarpHistory.create(readInk(key)));
@@ -243,9 +243,15 @@ import { contentSection } from '../slide-dom.js';
     clipRect.setAttribute("width", String(width));
     clipRect.setAttribute("height", String(drawableHeight));
     if (observedSection !== selected.section) {
-      resizeObserver.disconnect();
+      if (observedSection) resizeObserver.unobserve(observedSection);
       resizeObserver.observe(selected.section);
       observedSection = selected.section;
+    }
+    const parent = document.querySelector(".bespoke-marp-parent");
+    if (parent && observedParent !== parent) {
+      if (observedParent) resizeObserver.unobserve(observedParent);
+      resizeObserver.observe(parent);
+      observedParent = parent;
     }
     if (changed) drauu.load(historyFor(current.key).getState());
     updateControls();
@@ -293,12 +299,54 @@ import { contentSection } from '../slide-dom.js';
   }, true);
 
   const resizeObserver = new ResizeObserver(scheduleRender);
+  const slideObserver = new MutationObserver(scheduleRender);
+  const observedSlides = new WeakSet();
+  function observeSlides(root = document) {
+    if (root instanceof Element && root.matches("svg[data-marpit-svg]") && !observedSlides.has(root)) {
+      observedSlides.add(root);
+      slideObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
+    }
+    for (const slide of root.querySelectorAll?.("svg[data-marpit-svg]") ?? []) {
+      if (observedSlides.has(slide)) continue;
+      observedSlides.add(slide);
+      slideObserver.observe(slide, { attributes: true, attributeFilter: ["class"] });
+    }
+  }
+  const overviewObserver = new MutationObserver(scheduleRender);
+  const observedOverviews = new WeakSet();
+  function observeOverviews(root = document) {
+    if (root instanceof Element && root.matches(".bespoke-marp-overview") && !observedOverviews.has(root)) {
+      observedOverviews.add(root);
+      overviewObserver.observe(root, { attributes: true, attributeFilter: ["data-open"] });
+    }
+    for (const overview of root.querySelectorAll?.(".bespoke-marp-overview") ?? []) {
+      if (observedOverviews.has(overview)) continue;
+      observedOverviews.add(overview);
+      overviewObserver.observe(overview, { attributes: true, attributeFilter: ["data-open"] });
+    }
+  }
+  observeSlides();
+  observeOverviews();
   new MutationObserver(records => {
     if (active && document.body.classList.contains("xarp-edit-active")) setActive(false);
-    if (records.some(record => record.target === document.body
-      ? record.attributeName === "data-bespoke-view"
-      : record.target.matches('svg[data-marpit-svg],.bespoke-marp-overview'))) scheduleRender();
-  }).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class", "data-bespoke-view", "data-open"] });
+    let shouldRender = false;
+    for (const record of records) {
+      if (record.type === "attributes") {
+        shouldRender = true;
+      } else if (record.type === "childList") {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          observeSlides(node);
+          observeOverviews(node);
+          if (node.matches(".bespoke-marp-overview,.bespoke-marp-parent,svg[data-marpit-svg]")
+            || node.querySelector(".bespoke-marp-overview,.bespoke-marp-parent,svg[data-marpit-svg]")) {
+            shouldRender = true;
+          }
+        }
+      }
+    }
+    if (shouldRender) scheduleRender();
+  }).observe(document.body, { attributes: true, attributeFilter: ["class", "style", "data-bespoke-view"], childList: true });
   window.addEventListener("resize", scheduleRender);
   window.addEventListener("scroll", scheduleRender, { passive: true, capture: true });
   window.addEventListener("hashchange", scheduleRender);

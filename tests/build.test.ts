@@ -1,11 +1,17 @@
 import { afterEach, expect, test } from 'vitest';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { load } from 'cheerio';
 import { build } from '../lib/index.js';
 import { editing, drawing, colorSchemes } from '../lib/plugins/index.js';
+import { pathExists } from '../lib/files.js';
+
+const run = promisify(execFile);
+const cliPath = fileURLToPath(new URL('../lib/cli.js', import.meta.url));
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -174,3 +180,36 @@ test('conflicting plugin names and asset destinations fail', async () => {
   }
   await expect(build({ ...config, plugins: ['a', 'b'].map(name => ({ name, scripts: [pathToFileURL(join(config.cwd, name, 'same.js'))] })) })).rejects.toThrow('collision');
 });
+
+test('selective CJK font staging and output directory permissions', async () => {
+  const latin = await project('# Latin Only\n\nPlain ASCII and math $x^2$.\n');
+  const latinResult = await build(latin);
+  expect((await stat(latinResult.output)).mode & 0o777).toBe(0o755);
+  expect(await pathExists(join(latinResult.output, '_xarp/theme/vendor/ibm-plex-sans'))).toBe(true);
+  expect(await pathExists(join(latinResult.output, '_xarp/theme/vendor/sarasa-mono-sc'))).toBe(false);
+  expect(await pathExists(join(latinResult.output, '_xarp/theme/vendor/ibm-plex-sans-sc'))).toBe(false);
+  expect(await pathExists(join(latinResult.output, '_xarp/theme/vendor/ibm-plex-sans-tc'))).toBe(false);
+
+  const cjk = await project('# 中文标题\n\nCJK content.\n');
+  const cjkResult = await build(cjk);
+  expect(await pathExists(join(cjkResult.output, '_xarp/theme/vendor/sarasa-mono-sc'))).toBe(true);
+  expect(await pathExists(join(cjkResult.output, '_xarp/theme/vendor/ibm-plex-sans-sc'))).toBe(true);
+  expect(await pathExists(join(cjkResult.output, '_xarp/theme/vendor/ibm-plex-sans-tc'))).toBe(true);
+
+  const assetCjk = await project('# Stage with CJK\n');
+  await mkdir(join(assetCjk.cwd, 'assets'), { recursive: true });
+  await writeFile(join(assetCjk.cwd, 'assets/stage.html'), '<div>日本語ラベル</div>');
+  const assetCjkResult = await build(assetCjk);
+  expect(await pathExists(join(assetCjkResult.output, '_xarp/theme/vendor/ibm-plex-sans-sc'))).toBe(true);
+}, 15000);
+
+test('CLI resolves --theme CSS relative to process.cwd() even with nested --config', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'xarp-cli-theme-')); directories.push(root);
+  await mkdir(join(root, 'deck'), { recursive: true });
+  await writeFile(join(root, 'deck/slides.md'), '# CLI Theme\n');
+  await writeFile(join(root, 'deck/xarp.config.mjs'), 'export default { input: "slides.md" };\n');
+  await writeFile(join(root, 'deck/local-theme.css'), '/* @theme cli-custom */\nsection { --cli-theme-marker: ok; }\n');
+  await run(process.execPath, [cliPath, 'build', '--config', 'deck/xarp.config.mjs', '--theme', 'deck/local-theme.css'], { cwd: root });
+  const html = await readFile(join(root, 'deck/dist/index.html'), 'utf8');
+  expect(html).toContain('--cli-theme-marker');
+}, 15000);

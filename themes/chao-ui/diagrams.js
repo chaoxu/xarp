@@ -865,10 +865,15 @@ export function mountDiagram(canvas, spec) {
     }
   }
 
+  let lastDpr = 0;
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    W = Math.max(1, Math.floor(canvas.clientWidth || canvas.getBoundingClientRect().width || 640));
-    H = Math.max(1, Math.round(spec.height(W, ctx)));
+    const nextW = Math.max(1, Math.floor(canvas.clientWidth || canvas.getBoundingClientRect().width || 640));
+    const nextH = Math.max(1, Math.round(spec.height(nextW, ctx)));
+    if (nextW === W && nextH === H && dpr === lastDpr) return;
+    W = nextW;
+    H = nextH;
+    lastDpr = dpr;
     canvas.style.height = `${H}px`;
     canvas.width = Math.round(W * dpr);
     canvas.height = Math.round(H * dpr);
@@ -876,17 +881,24 @@ export function mountDiagram(canvas, spec) {
     renderOnce();
   }
 
-  new ResizeObserver(resize).observe(canvas);
-  new IntersectionObserver(
+  const ro = new ResizeObserver(resize);
+  ro.observe(canvas);
+  const io = new IntersectionObserver(
     (entries) => {
       const vis = entries.some((e) => e.isIntersecting);
       inView = vis;
       if (vis) schedule();
+      else if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+        lastNow = null;
+      }
     },
     { threshold: 0.05 }
-  ).observe(canvas);
+  );
+  io.observe(canvas);
 
-  canvas.addEventListener("pointermove", (e) => {
+  const onPointerMove = (e) => {
     const r = canvas.getBoundingClientRect();
     pointer.x = e.clientX - r.left;
     pointer.y = e.clientY - r.top;
@@ -894,34 +906,52 @@ export function mountDiagram(canvas, spec) {
     pointer.normY = clamp(pointer.y / Math.max(1, r.height), 0, 1);
     pointer.active = true;
     if (paused || cycle === 0) renderOnce();
-  });
-  canvas.addEventListener("pointerleave", () => {
+  };
+  const onPointerLeave = () => {
     pointer.active = false;
     if (paused || cycle === 0) renderOnce();
-  });
+  };
+  canvas.addEventListener("pointermove", onPointerMove);
+  canvas.addEventListener("pointerleave", onPointerLeave);
 
   const fig = canvas.closest("figure");
   const toggleBtn = fig && fig.querySelector("[data-diagram-toggle]");
-  if (toggleBtn) {
-    toggleBtn.addEventListener("click", () => {
-      paused = !paused;
-      if (!paused && reducedMotion() && elapsedMs >= (spec.reduceAt ?? cycle * 0.95) * 990) {
-        elapsedMs = 0;
-      }
-      syncToggleButton();
-      schedule();
-    });
-  }
+  const onToggleClick = () => {
+    paused = !paused;
+    if (!paused && reducedMotion() && elapsedMs >= (spec.reduceAt ?? cycle * 0.95) * 990) {
+      elapsedMs = 0;
+    }
+    syncToggleButton();
+    schedule();
+  };
+  if (toggleBtn) toggleBtn.addEventListener("click", onToggleClick);
 
-  window.addEventListener("chao-theme-change", () => {
+  const onThemeChange = () => {
     cachedP = null;
+    if (typeof spec.onThemeChange === "function") spec.onThemeChange();
     renderOnce();
-  });
+  };
+  window.addEventListener("chao-theme-change", onThemeChange);
+  let destroyed = false;
   if (document.fonts && document.fonts.ready) {
-    document.fonts.ready.then(renderOnce).catch(() => {});
+    document.fonts.ready.then(() => { if (!destroyed) renderOnce(); }).catch(() => {});
   }
 
   syncToggleButton();
   resize();
-  return { redraw: renderOnce, pause: () => { paused = true; syncToggleButton(); }, play: () => { paused = false; syncToggleButton(); schedule(); } };
+  return {
+    redraw: renderOnce,
+    pause: () => { paused = true; syncToggleButton(); },
+    play: () => { paused = false; syncToggleButton(); schedule(); },
+    destroy: () => {
+      destroyed = true;
+      if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }
+      ro.disconnect();
+      io.disconnect();
+      canvas.removeEventListener("pointermove", onPointerMove);
+      canvas.removeEventListener("pointerleave", onPointerLeave);
+      if (toggleBtn) toggleBtn.removeEventListener("click", onToggleClick);
+      window.removeEventListener("chao-theme-change", onThemeChange);
+    },
+  };
 }

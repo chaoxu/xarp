@@ -56,7 +56,7 @@ async function main() {
     cwd,
     input: input ? resolve(process.cwd(), input) : config.input ?? 'slides.md',
     ...(values.output ? { output: resolve(process.cwd(), values.output) } : {}),
-    ...(values.theme !== undefined ? { theme: values.theme } : {}),
+    ...(values.theme !== undefined ? { theme: /\.css$/i.test(values.theme) ? resolve(process.cwd(), values.theme) : values.theme } : {}),
     ...(palette !== undefined ? { colorScheme: palette } : {}),
   };
 
@@ -86,6 +86,7 @@ async function main() {
         captions: mergedNarration.captions,
         sidebar: mergedNarration.sidebar,
         cues: mergedNarration.cues,
+        launcher: mergedNarration.launcher,
       }));
     }
 

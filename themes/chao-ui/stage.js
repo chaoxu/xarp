@@ -10,7 +10,7 @@ import { clamp, ease, lerp, palette, seg as segProgress } from "./diagrams.js";
 import { createSvgMarks, parseRgb, resolveRoleColor } from "./marks.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const WARMED_FONT_DOCS = new WeakSet();
+const WARMED_FONT_DOCS = new WeakMap();
 const CORE_STAGE_FONTS = [
   ['400 16px "IBM Plex Sans"', "A"],
   ['500 16px "IBM Plex Sans"', "A"],
@@ -29,9 +29,26 @@ const KATEX_STAGE_FONTS = [
 ];
 
 function warmStageFonts(doc, hasKatex, eager = false) {
-  if (!doc || !doc.fonts || typeof doc.fonts.load !== "function" || WARMED_FONT_DOCS.has(doc)) return;
-  WARMED_FONT_DOCS.add(doc);
-  const specs = hasKatex ? CORE_STAGE_FONTS.concat(KATEX_STAGE_FONTS) : CORE_STAGE_FONTS;
+  if (!doc || !doc.fonts || typeof doc.fonts.load !== "function") return;
+  let state = WARMED_FONT_DOCS.get(doc);
+  if (!state) {
+    state = { core: false, katex: false, eagerCore: false, eagerKatex: false };
+    WARMED_FONT_DOCS.set(doc, state);
+  }
+  const needCore = !state.core || (eager && !state.eagerCore);
+  const needKatex = Boolean(hasKatex) && (!state.katex || (eager && !state.eagerKatex));
+  if (!needCore && !needKatex) return;
+  const specs = [];
+  if (needCore) {
+    state.core = true;
+    if (eager) state.eagerCore = true;
+    specs.push(...CORE_STAGE_FONTS);
+  }
+  if (needKatex) {
+    state.katex = true;
+    if (eager) state.eagerKatex = true;
+    specs.push(...KATEX_STAGE_FONTS);
+  }
   const run = () => {
     for (let i = 0; i < specs.length; i++) {
       try {
@@ -215,14 +232,18 @@ export function createLabelLayer(overlayEl, opts = {}) {
   let frameId = 0;
   let curG = opts.grammar || null;
   let mapColor = opts.mapColor || null;
+  let mapColorVer = 0;
 
   function begin(G = null, customMapColor = undefined) {
     frameId += 1;
     if (G) curG = G;
-    if (customMapColor !== undefined) mapColor = customMapColor;
+    if (customMapColor !== undefined && customMapColor !== mapColor) {
+      mapColor = customMapColor;
+      mapColorVer += 1;
+    }
   }
 
-  function get(key, text = "", cfg = {}) {
+  function ensureEntry(key, cfg = {}) {
     let entry = pool.get(key);
     if (!entry) {
       const el = doc.createElement("div");
@@ -236,10 +257,11 @@ export function createLabelLayer(overlayEl, opts = {}) {
         el.style.pointerEvents = "none";
         el.style.visibility = "hidden";
         el.style.opacity = "0";
-        el.style.willChange = "transform, opacity";
       }
       const hostEl = cfg && cfg.fixedInFrame && opts.fixedOverlayEl ? opts.fixedOverlayEl : overlayEl;
       hostEl.appendChild(el);
+      const ax = ALIGN_X[cfg.align || cfg.anchor || "left"] ?? 0;
+      const ay = ALIGN_Y[cfg.vAlign || "middle"] ?? 50;
       entry = {
         key,
         el,
@@ -252,14 +274,17 @@ export function createLabelLayer(overlayEl, opts = {}) {
         size: 0,
         weight: 0,
         appliedTypoKey: "",
-        ax: ALIGN_X[cfg.align || cfg.anchor || "left"] ?? 0,
-        ay: ALIGN_Y[cfg.vAlign || "middle"] ?? 50,
+        ax,
+        ay,
+        appliedAx: ax,
+        appliedAy: ay,
         x: null,
         y: null,
         rot: 0,
         op: -1,
         rawRole: cfg.role || cfg.color || "ink",
         appliedColor: "",
+        pill: cfg && cfg.pill !== undefined ? cfg.pill : null,
         pillApplied: "",
         used: 0,
         place(x, y, opacity = 1, overrides = null) {
@@ -268,6 +293,11 @@ export function createLabelLayer(overlayEl, opts = {}) {
       };
       pool.set(key, entry);
     }
+    return entry;
+  }
+
+  function get(key, text = "", cfg = {}) {
+    const entry = ensureEntry(key, cfg);
     syncEntryContent(entry, text, cfg);
     return entry;
   }
@@ -280,12 +310,13 @@ export function createLabelLayer(overlayEl, opts = {}) {
     }
     const nextPlain = cfg && cfg.plain !== undefined ? Boolean(cfg.plain) : entry.plain;
     const nextT2c = cfg && cfg.t2c !== undefined ? cfg.t2c : entry.t2c;
+    entry.t2c = nextT2c;
     const candidateText = text !== undefined && text !== null ? String(text) : entry.text;
     const hasColoredMath = !nextPlain && candidateText && candidateText.includes("$") && (
       nextT2c || candidateText.includes("\\pf")
     );
     const nextMathSig = hasColoredMath
-      ? `${curG ? curG.key : ""}|${nextT2c ? JSON.stringify(nextT2c) : ""}`
+      ? `${curG ? curG.key : ""}|${mapColorVer}|${nextT2c ? JSON.stringify(nextT2c) : ""}`
       : "";
     if (
       text !== undefined && text !== null &&
@@ -293,7 +324,6 @@ export function createLabelLayer(overlayEl, opts = {}) {
     ) {
       entry.text = text;
       entry.plain = nextPlain;
-      entry.t2c = nextT2c;
       entry.mathColorSig = nextMathSig;
       if (nextPlain) el.textContent = String(text);
       else renderMathMixedText(el, text, opts.katex, curG, mapColor, nextT2c, mathCache, `${text}\0${nextMathSig}`);
@@ -340,36 +370,43 @@ export function createLabelLayer(overlayEl, opts = {}) {
     if (cfg && (cfg.align || cfg.anchor)) entry.ax = ALIGN_X[cfg.align || cfg.anchor] ?? entry.ax;
     if (cfg && cfg.vAlign) entry.ay = ALIGN_Y[cfg.vAlign] ?? entry.ay;
     if (cfg && (cfg.role || cfg.color)) entry.rawRole = cfg.role || cfg.color;
+    if (cfg && cfg.pill !== undefined) entry.pill = cfg.pill;
 
     const col = resolveColorOrRole(curG, entry.rawRole, mapColor);
     if (entry.appliedColor !== col) {
       entry.appliedColor = col;
       el.style.color = col;
     }
-    if (cfg && cfg.pill) {
-      const bg = resolveColorOrRole(curG, typeof cfg.pill === "object" ? cfg.pill.fill || "paper" : "paper", mapColor);
+    if (entry.pill) {
+      const bg = resolveColorOrRole(curG, typeof entry.pill === "object" ? entry.pill.fill || "paper" : "paper", mapColor);
       if (entry.pillApplied !== bg) {
         entry.pillApplied = bg;
         el.style.background = bg;
         el.style.padding = "1px 5px";
       }
+    } else if (entry.pillApplied) {
+      entry.pillApplied = "";
+      el.style.background = "";
+      el.style.padding = "";
     }
   }
 
-  function placeEntry(entry, x, y, opacity = 1, overrides = null) {
+  function placeEntry(entry, x, y, opacity = 1, overrides = null, textOverride = undefined) {
     const op = clamp(opacity ?? 1, 0, 1);
     if (op < 0.003) return entry;
-    if (overrides) syncEntryContent(entry, overrides.text ?? entry.text, overrides);
-    else syncEntryContent(entry, entry.text, null);
+    const nextText = textOverride !== undefined ? textOverride : (overrides && overrides.text !== undefined ? overrides.text : entry.text);
+    syncEntryContent(entry, nextText, overrides);
 
     entry.used = frameId;
     const rx = Math.round(x * 10) / 10;
     const ry = Math.round(y * 10) / 10;
     const rot = overrides && overrides.rotateDeg ? Math.round(overrides.rotateDeg * 10) / 10 : 0;
-    if (entry.el.style && (rx !== entry.x || ry !== entry.y || rot !== entry.rot)) {
+    if (entry.el.style && (rx !== entry.x || ry !== entry.y || rot !== entry.rot || entry.ax !== entry.appliedAx || entry.ay !== entry.appliedAy)) {
       entry.x = rx;
       entry.y = ry;
       entry.rot = rot;
+      entry.appliedAx = entry.ax;
+      entry.appliedAy = entry.ay;
       const rotPart = rot ? ` rotate(${rot}deg)` : "";
       entry.el.style.transform = `translate(${rx}px,${ry}px) translate(-${entry.ax}%,-${entry.ay}%)${rotPart}`;
     }
@@ -385,8 +422,8 @@ export function createLabelLayer(overlayEl, opts = {}) {
   function place(key, text, x, y, opacity = 1, cfg = {}) {
     const op = clamp(opacity ?? 1, 0, 1);
     if (op < 0.003) return pool.get(key) || null;
-    const entry = get(key, text, cfg);
-    return placeEntry(entry, x, y, op, cfg);
+    const entry = ensureEntry(key, cfg);
+    return placeEntry(entry, x, y, op, cfg, text);
   }
 
   function end() {
@@ -403,7 +440,10 @@ export function createLabelLayer(overlayEl, opts = {}) {
 
   function refreshColors(G = curG, customMapColor = mapColor) {
     curG = G;
-    mapColor = customMapColor;
+    if (customMapColor !== mapColor) {
+      mapColor = customMapColor;
+      mapColorVer += 1;
+    }
     for (const entry of pool.values()) {
       syncEntryContent(entry, entry.text, null);
     }
@@ -473,7 +513,7 @@ export function createStageTimeline(opts = {}) {
   function startLoop() {
     if (!hasWin) { emit(0); return; }
     if (!rafId && playing && !deckPaused) {
-      lastNow = 0;
+      lastNow = typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : 0;
       rafId = window.requestAnimationFrame(tick);
     }
   }
@@ -529,23 +569,38 @@ export function createStageTimeline(opts = {}) {
   }
 
   const cleanups = [];
+  let didEmit = false;
+  const emitOnce = (dt = 0) => { didEmit = true; emit(dt); };
   if (hasWin) {
     const onPrint = () => seek(printTime);
     window.addEventListener("beforeprint", onPrint);
     cleanups.push(() => window.removeEventListener("beforeprint", onPrint));
 
+    const printMql = window.matchMedia ? window.matchMedia("print") : null;
+    if (printMql && typeof printMql.addEventListener === "function") {
+      const onPrintMedia = (e) => { if (e.matches) seek(printTime); };
+      printMql.addEventListener("change", onPrintMedia);
+      cleanups.push(() => printMql.removeEventListener("change", onPrintMedia));
+    }
+
     const prefersReduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
-    let hasExplicitUrl = false;
+    let hasExplicitUrl = Boolean(printMql && printMql.matches);
+    if (hasExplicitUrl) {
+      t = printTime;
+      targetT = t;
+      curSeg = segmentAtTime(t);
+      playing = false;
+    }
     try {
       const params = new URLSearchParams(window.location.search);
-      if (params.has("print")) { t = printTime; targetT = t; playing = false; hasExplicitUrl = true; }
+      if (params.has("print")) { t = printTime; targetT = t; curSeg = segmentAtTime(t); playing = false; hasExplicitUrl = true; }
       if (params.has("step")) {
         curSeg = clamp(parseInt(params.get("step"), 10) || 0, 0, segments.length - 1);
         t = segments[curSeg].to; targetT = t; playing = false; hasExplicitUrl = true;
       }
       if (params.has("t")) {
         const q = parseFloat(params.get("t"));
-        if (Number.isFinite(q)) { t = clamp(q, 0, Math.max(duration, printTime)); targetT = t; playing = false; hasExplicitUrl = true; }
+        if (Number.isFinite(q)) { t = clamp(q, 0, Math.max(duration, printTime)); targetT = t; curSeg = segmentAtTime(t); playing = false; hasExplicitUrl = true; }
       }
       if (params.get("pause") === "1") { playing = false; hasExplicitUrl = true; }
     } catch (_) {}
@@ -557,78 +612,120 @@ export function createStageTimeline(opts = {}) {
     }
 
     if (opts.exposeGlobal !== false) {
-      window.__videoCtl = {
+      const ctl = {
         seek,
         playSegment,
         snapSegment,
         getTime: () => t,
+        getSegment: () => curSeg,
         getDuration: () => duration,
         getSegments: () => segments.slice(),
       };
+      window.__videoCtl = ctl;
+      cleanups.push(() => { if (window.__videoCtl === ctl) delete window.__videoCtl; });
     }
 
     if (opts.syncParentDeck !== false) {
       try {
         const frame = window.frameElement;
-        const slideSvg = frame && frame.closest && frame.closest("svg[data-marpit-svg]");
+        const slideSvg = opts.slideSvg ||
+          (opts.containerEl && opts.containerEl.closest && opts.containerEl.closest("svg[data-marpit-svg]")) ||
+          (frame && frame.closest && frame.closest("svg[data-marpit-svg]"));
         if (slideSvg) {
           const parentDoc = slideSvg.ownerDocument;
-          let lastFragCount = -1;
-          let wasActive = false;
-          let wasWatch = false;
-          const syncDeck = () => {
-            const isWatch = Boolean(parentDoc.body && parentDoc.body.classList.contains("xarp-watch-controlled"));
-            if (isWatch) {
-              wasWatch = true;
-              deckPaused = true;
-              stopLoop();
-              return;
-            }
-            const exitedWatch = wasWatch;
-            wasWatch = false;
-            const isEdit = Boolean(
-              parentDoc.body &&
-              (parentDoc.body.classList.contains("talk-edit-active") || parentDoc.body.classList.contains("xarp-edit-active"))
-            );
-            const isActive = slideSvg.classList.contains("bespoke-marp-active");
-            const activeFrags = slideSvg.querySelectorAll('[data-bespoke-marp-fragment="active"]').length;
-            const stepIdx = clamp(activeFrags, 0, segments.length - 1);
-            deckPaused = !isActive || isEdit;
-            if (!isActive) {
-              wasActive = false;
-              stopLoop();
-              return;
-            }
-            if (!wasActive || exitedWatch || stepIdx !== lastFragCount) {
-              const enteringAtStart = !wasActive && !exitedWatch && stepIdx === 0;
-              const steppedForward = wasActive && !exitedWatch && lastFragCount >= 0 && stepIdx === lastFragCount + 1;
-              wasActive = true;
-              lastFragCount = stepIdx;
-              if (prefersReduced || isEdit || exitedWatch || (!enteringAtStart && !steppedForward)) snapSegment(stepIdx);
-              else playSegment(stepIdx);
-            }
-          };
-          const mo = new MutationObserver(syncDeck);
-          mo.observe(slideSvg, { attributes: true, subtree: true, attributeFilter: ["class", "data-bespoke-marp-fragment"] });
-          if (parentDoc.body) mo.observe(parentDoc.body, { attributes: true, attributeFilter: ["class"] });
-          cleanups.push(() => mo.disconnect());
-          if (!hasExplicitUrl) syncDeck();
+          const parentWin = parentDoc && parentDoc.defaultView;
+          if (parentWin && parentWin !== window && typeof parentWin.addEventListener === "function") {
+            parentWin.addEventListener("beforeprint", onPrint);
+            cleanups.push(() => parentWin.removeEventListener("beforeprint", onPrint));
+          }
+          if (!hasExplicitUrl) {
+            let lastFragCount = -1;
+            let wasActive = false;
+            let wasWatch = false;
+            let wasEdit = false;
+            const syncDeck = () => {
+              const isWatch = Boolean(parentDoc.body && parentDoc.body.classList.contains("xarp-watch-controlled"));
+              if (isWatch) {
+                wasWatch = true;
+                deckPaused = true;
+                stopLoop();
+                return;
+              }
+              const exitedWatch = wasWatch;
+              wasWatch = false;
+              const isEdit = Boolean(
+                parentDoc.body &&
+                (parentDoc.body.classList.contains("talk-edit-active") || parentDoc.body.classList.contains("xarp-edit-active"))
+              );
+              const enteredEdit = isEdit && !wasEdit;
+              const exitedEdit = !isEdit && wasEdit;
+              wasEdit = isEdit;
+              const isActive = slideSvg.classList.contains("bespoke-marp-active");
+              const activeFrags = slideSvg.querySelectorAll('[data-bespoke-marp-fragment="active"]').length;
+              const stepIdx = clamp(activeFrags, 0, segments.length - 1);
+              deckPaused = !isActive || isEdit;
+              if (!isActive) {
+                wasActive = false;
+                stopLoop();
+                return;
+              }
+              if (enteredEdit) {
+                wasActive = true;
+                lastFragCount = stepIdx;
+                didEmit = true;
+                snapSegment(stepIdx);
+                return;
+              }
+              if (!wasActive || exitedWatch || stepIdx !== lastFragCount) {
+                const enteringAtStart = !wasActive && !exitedWatch && stepIdx === 0;
+                const steppedForward = wasActive && !exitedWatch && lastFragCount >= 0 && stepIdx === lastFragCount + 1;
+                wasActive = true;
+                lastFragCount = stepIdx;
+                didEmit = true;
+                if (loop && duration > 0 && !prefersReduced && !isEdit) {
+                  curSeg = stepIdx;
+                  playing = true;
+                  emit(0);
+                  startLoop();
+                } else if (prefersReduced || isEdit || exitedWatch || (!enteringAtStart && !steppedForward)) {
+                  snapSegment(stepIdx);
+                } else {
+                  playSegment(stepIdx);
+                }
+              } else if (exitedEdit) {
+                if (loop && duration > 0 && !prefersReduced) {
+                  playing = true;
+                  startLoop();
+                } else if (playing && !rafId) {
+                  startLoop();
+                }
+              } else if (playing && !rafId) {
+                startLoop();
+              }
+            };
+            const mo = new MutationObserver(syncDeck);
+            mo.observe(slideSvg, { attributes: true, subtree: true, attributeFilter: ["class", "data-bespoke-marp-fragment"] });
+            if (parentDoc.body) mo.observe(parentDoc.body, { attributes: true, attributeFilter: ["class"] });
+            cleanups.push(() => mo.disconnect());
+            syncDeck();
+          }
 
-          const onKey = (ev) => {
-            if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
-            const tgt = ev.target;
-            if (tgt && tgt.closest && (tgt.closest("input,textarea,select,[contenteditable=true]") || tgt.isContentEditable)) return;
-            const targetWin = parentDoc.defaultView || parentDoc;
-            targetWin.dispatchEvent(new KeyboardEvent("keydown", { key: ev.key, code: ev.code, shiftKey: ev.shiftKey, bubbles: true, cancelable: true }));
-          };
-          window.addEventListener("keydown", onKey);
-          cleanups.push(() => window.removeEventListener("keydown", onKey));
+          if (frame && parentWin && parentWin !== window) {
+            const onKey = (ev) => {
+              if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+              const tgt = ev.target;
+              if (tgt && tgt.closest && (tgt.closest("input,textarea,select,[contenteditable=true]") || tgt.isContentEditable)) return;
+              parentWin.dispatchEvent(new KeyboardEvent("keydown", { key: ev.key, code: ev.code, shiftKey: ev.shiftKey, bubbles: true, cancelable: true }));
+            };
+            window.addEventListener("keydown", onKey);
+            cleanups.push(() => window.removeEventListener("keydown", onKey));
+          }
         }
       } catch (_) {}
     }
   }
 
-  emit(0);
+  if (!didEmit) emitOnce(0);
   if (playing) startLoop();
 
   return {
@@ -636,6 +733,7 @@ export function createStageTimeline(opts = {}) {
     playSegment,
     snapSegment,
     getTime: () => t,
+    getSegment: () => curSeg,
     getDuration: () => duration,
     getSegments: () => segments.slice(),
     destroy() {
@@ -656,24 +754,26 @@ export function mountCraftStage(containerEl, spec = {}) {
   const hasWin = typeof window !== "undefined";
   let parentSection = null;
   let parentRoot = null;
+  const inMarpSlide = Boolean(containerEl.closest && containerEl.closest("svg[data-marpit-svg]"));
   if (hasWin) {
     try {
       const frame = window.frameElement;
-      if (frame && frame.closest && frame.closest("svg[data-marpit-svg]")) {
-        parentSection = frame.closest("section");
-        parentRoot = frame.ownerDocument && frame.ownerDocument.documentElement;
+      const anchor = inMarpSlide ? containerEl : frame;
+      if (anchor && anchor.closest && anchor.closest("svg[data-marpit-svg]")) {
+        parentSection = anchor.closest("section");
+        parentRoot = anchor.ownerDocument && anchor.ownerDocument.documentElement;
       }
     } catch (_) {}
   }
 
   let curOverrides = spec.grammarOverrides || (spec.style ? { scheme: spec.style } : null);
-  if (!curOverrides && parentRoot && parentRoot.dataset) {
-    const inherited = parentRoot.dataset.xarpColorScheme || parentRoot.dataset.pfStyle || "";
-    if (inherited && inherited !== "default") curOverrides = { scheme: inherited };
-  }
+  let explicitScheme = Boolean(spec.style || (spec.grammarOverrides && spec.grammarOverrides.scheme));
+  const initialScheme = (curOverrides && curOverrides.scheme) ||
+    (!explicitScheme && parentRoot && parentRoot.dataset && (parentRoot.dataset.xarpColorScheme || parentRoot.dataset.pfStyle)) ||
+    "default";
   if (containerEl.dataset) {
-    if (curOverrides && curOverrides.scheme && curOverrides.scheme !== "default") {
-      containerEl.dataset.pfStyle = curOverrides.scheme;
+    if (initialScheme && initialScheme !== "default") {
+      containerEl.dataset.pfStyle = initialScheme;
     } else {
       delete containerEl.dataset.pfStyle;
     }
@@ -742,6 +842,14 @@ export function mountCraftStage(containerEl, spec = {}) {
   const marks = createSvgMarks(svgEl, containerEl, curOverrides);
   const labels = createLabelLayer(labelRoot, { katex: spec.katex, fixedOverlayEl: fixedLabelRoot });
   let appliedCamSig = "identity";
+  let appliedBg = "";
+  let cachedEffOv = null;
+  let cachedEffKey = "";
+
+  function invalidateThemeCache() {
+    cachedEffOv = null;
+    cachedEffKey = "";
+  }
 
   function applyCamera(cam) {
     const cx = Number(cam && cam.x != null ? cam.x : width / 2);
@@ -765,11 +873,16 @@ export function mountCraftStage(containerEl, spec = {}) {
 
   function effectiveOverrides() {
     if (parentSection && (!curOverrides || !curOverrides.P)) {
-      const activeScheme = (curOverrides && curOverrides.scheme) ||
-        (parentRoot && parentRoot.dataset && (parentRoot.dataset.xarpColorScheme || parentRoot.dataset.pfStyle)) ||
-        "default";
+      const inherited = !explicitScheme && parentRoot && parentRoot.dataset
+        ? (parentRoot.dataset.xarpColorScheme || parentRoot.dataset.pfStyle || "")
+        : "";
+      const activeScheme = (curOverrides && curOverrides.scheme) || inherited || "default";
       if (activeScheme !== "default") {
-        return { ...(curOverrides || {}), scheme: activeScheme, P: palette(parentSection) };
+        const parentThemeSig = `${activeScheme}|${parentRoot?.dataset?.theme || ""}|${parentRoot?.className || ""}|${explicitScheme ? 1 : 0}`;
+        if (cachedEffOv && cachedEffKey === parentThemeSig) return cachedEffOv;
+        cachedEffKey = parentThemeSig;
+        cachedEffOv = { ...(curOverrides || {}), scheme: activeScheme, P: palette(parentSection) };
+        return cachedEffOv;
       }
     }
     return curOverrides;
@@ -777,10 +890,23 @@ export function mountCraftStage(containerEl, spec = {}) {
 
   function renderAt(t, state) {
     const effOv = effectiveOverrides();
-    const G = marks.frame(sceneGroup, effOv);
+    const G = typeof marks.reconcileFrame === "function"
+      ? marks.reconcileFrame(sceneGroup, effOv)
+      : marks.frame(sceneGroup, effOv);
+    if (containerEl.dataset) {
+      if (G.scheme && G.scheme !== "default") {
+        if (containerEl.dataset.pfStyle !== G.scheme) containerEl.dataset.pfStyle = G.scheme;
+      } else if (containerEl.dataset.pfStyle) {
+        delete containerEl.dataset.pfStyle;
+      }
+    }
     if (containerEl.style && spec.autoBackground !== false) {
       const inStyledDeck = Boolean(parentSection && G.scheme !== "default" && spec.autoBackground !== true);
-      containerEl.style.background = inStyledDeck ? "transparent" : G.P.bg;
+      const nextBg = inStyledDeck ? "transparent" : G.P.bg;
+      if (appliedBg !== nextBg) {
+        appliedBg = nextBg;
+        containerEl.style.background = nextBg;
+      }
     }
     let frameCam = typeof spec.camera === "function" ? spec.camera(t) : (spec.camera || null);
     const camFn = (nextCam) => { frameCam = nextCam; };
@@ -810,17 +936,18 @@ export function mountCraftStage(containerEl, spec = {}) {
       P: G.P,
       sceneGroup,
     });
+    if (typeof marks.endFrame === "function") marks.endFrame();
     labels.end();
     applyCamera(frameCam);
   }
 
-  const inMarpSlide = Boolean(containerEl.closest && containerEl.closest("svg[data-marpit-svg]"));
   const timeline = createStageTimeline({
     segments: spec.segments,
     duration: spec.duration ?? spec.cycle,
     loop: spec.loop ?? Boolean(spec.cycle && !spec.segments),
     printTime: spec.printTime,
     syncParentDeck: spec.syncParentDeck,
+    containerEl,
     exposeGlobal: spec.exposeGlobal ?? !inMarpSlide,
     onFrame: renderAt,
   });
@@ -836,6 +963,7 @@ export function mountCraftStage(containerEl, spec = {}) {
   function setStyle(schemeOrOverrides) {
     if (typeof schemeOrOverrides === "string") {
       const next = schemeOrOverrides || "default";
+      explicitScheme = true;
       if (next === "default") {
         if (curOverrides) {
           const rest = { ...curOverrides };
@@ -849,6 +977,7 @@ export function mountCraftStage(containerEl, spec = {}) {
       }
     } else {
       curOverrides = schemeOrOverrides;
+      explicitScheme = Boolean(curOverrides && curOverrides.scheme);
       if (containerEl.dataset) {
         if (curOverrides && curOverrides.scheme && curOverrides.scheme !== "default") {
           containerEl.dataset.pfStyle = curOverrides.scheme;
@@ -857,7 +986,8 @@ export function mountCraftStage(containerEl, spec = {}) {
         }
       }
     }
-    renderAt(timeline.getTime(), null);
+    invalidateThemeCache();
+    renderAt(timeline.getTime(), { segment: timeline.getSegment(), dt: 0 });
   }
 
   const onTheme = (ev) => {
@@ -866,7 +996,10 @@ export function mountCraftStage(containerEl, spec = {}) {
       ? (detail.scheme ?? detail.selected)
       : null;
     if (scheme !== null) setStyle(scheme);
-    else renderAt(timeline.getTime(), null);
+    else {
+      invalidateThemeCache();
+      renderAt(timeline.getTime(), { segment: timeline.getSegment(), dt: 0 });
+    }
   };
 
   if (hasWin) {
@@ -888,7 +1021,7 @@ export function mountCraftStage(containerEl, spec = {}) {
     labels,
     timeline,
     setStyle,
-    render: () => renderAt(timeline.getTime(), null),
+    render: () => renderAt(timeline.getTime(), { segment: timeline.getSegment(), dt: 0 }),
     destroy() {
       timeline.destroy();
       if (containerEl.__videoCtl === timeline) delete containerEl.__videoCtl;

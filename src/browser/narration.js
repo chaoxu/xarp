@@ -117,6 +117,7 @@
   });
 
   voiceAudio.addEventListener('pause', () => {
+    if (!voiceAudio.paused) return;
     if (internalAudioOp || !watchActive || !playing || scrubbing) return;
     if (activeAudioBeatGlobal >= 0 && activeAudioReady && !voiceAudio.ended) {
       if (voiceAudio.currentTime < Math.max(0, activeAudioClipDuration - 0.08)) {
@@ -189,15 +190,17 @@
     return true;
   }
 
+  const slideSvgs = [...document.querySelectorAll('svg[data-marpit-svg]')];
+
   function getDeckAspectRatio() {
-    const svg = document.querySelector('svg[data-marpit-svg]');
+    const svg = slideSvgs[0] || document.querySelector('svg[data-marpit-svg]');
     const vb = svg?.getAttribute('viewBox')?.trim().split(/[\s,]+/).map(Number);
     if (vb && vb.length === 4 && vb[2] > 0 && vb[3] > 0) return vb[2] / vb[3];
     return 16 / 9;
   }
 
   function currentDeckSlideIndex() {
-    const svgs = [...document.querySelectorAll('svg[data-marpit-svg]')];
+    const svgs = slideSvgs.length ? slideSvgs : [...document.querySelectorAll('svg[data-marpit-svg]')];
     const active = svgs.findIndex(s => s.classList.contains('bespoke-marp-active'));
     if (active >= 0) return active;
     const h = parseInt(location.hash.slice(1), 10);
@@ -534,6 +537,11 @@
     bigPlayBtn.hidden = playing || hasStarted;
   }
 
+  let stageRectRaf = 0;
+  let lastWatchBounds = null;
+  let lastSlotW = 0;
+  let lastSlotH = 0;
+
   function syncStageRect() {
     if (!watchActive) return;
     const isNarrow = window.innerWidth <= 1023;
@@ -549,18 +557,42 @@
     const availH = Math.max(9, isNarrow && sidebarOn ? window.innerHeight * 0.36 : colRect.height - padY - capH - transH);
     const fitW = Math.max(16, Math.floor(Math.min(availW, availH * aspect)));
     const fitH = Math.max(9, Math.floor(fitW / aspect));
-    stageSlot.style.width = `${fitW}px`;
-    stageSlot.style.height = `${fitH}px`;
+    if (fitW !== lastSlotW) {
+      lastSlotW = fitW;
+      stageSlot.style.width = `${fitW}px`;
+    }
+    if (fitH !== lastSlotH) {
+      lastSlotH = fitH;
+      stageSlot.style.height = `${fitH}px`;
+    }
     const rect = stageSlot.getBoundingClientRect();
-    document.body.style.setProperty('--xarp-watch-left', `${Math.round(rect.left)}px`);
-    document.body.style.setProperty('--xarp-watch-top', `${Math.round(rect.top)}px`);
-    document.body.style.setProperty('--xarp-watch-w', `${Math.round(rect.width)}px`);
-    document.body.style.setProperty('--xarp-watch-h', `${Math.round(rect.height)}px`);
+    const left = Math.round(rect.left);
+    const top = Math.round(rect.top);
+    const w = Math.round(rect.width);
+    const h = Math.round(rect.height);
+    if (!lastWatchBounds || lastWatchBounds.left !== left || lastWatchBounds.top !== top || lastWatchBounds.w !== w || lastWatchBounds.h !== h) {
+      lastWatchBounds = { left, top, w, h };
+      document.body.style.setProperty('--xarp-watch-left', `${left}px`);
+      document.body.style.setProperty('--xarp-watch-top', `${top}px`);
+      document.body.style.setProperty('--xarp-watch-w', `${w}px`);
+      document.body.style.setProperty('--xarp-watch-h', `${h}px`);
+    }
   }
 
-  new ResizeObserver(() => syncStageRect()).observe(playerCol);
-  new ResizeObserver(() => syncStageRect()).observe(shell);
-  window.addEventListener('resize', syncStageRect);
+  function scheduleStageRect() {
+    if (!watchActive || stageRectRaf) return;
+    stageRectRaf = requestAnimationFrame(() => {
+      stageRectRaf = 0;
+      syncStageRect();
+    });
+  }
+
+  const layoutResizeObserver = new ResizeObserver(() => scheduleStageRect());
+  layoutResizeObserver.observe(playerCol);
+  layoutResizeObserver.observe(shell);
+  layoutResizeObserver.observe(captionBar);
+  layoutResizeObserver.observe(transport);
+  window.addEventListener('resize', scheduleStageRect);
 
   function stopVoiceAudio() {
     audioPlayToken++;
@@ -687,6 +719,18 @@
     return controllers;
   }
 
+  let lastStageSeek = new WeakMap();
+  let lastTimeText = '';
+  let lastTransformStr = '';
+  let lastZoomBtnText = '';
+  let lastZoomBtnHidden = true;
+  let lastSpotD = '';
+  let lastSpotX = '';
+  let lastSpotY = '';
+  let lastSpotW = '';
+  let lastSpotH = '';
+  let lastSpotOpacity = '0';
+
   function navigateDeckTo(slideIndex, fragmentIndex) {
     if (appliedSlideIdx === slideIndex && appliedFragIdx === fragmentIndex) return false;
     appliedSlideIdx = slideIndex;
@@ -695,7 +739,7 @@
     if (fragmentIndex > 0) url.searchParams.set('f', String(fragmentIndex));
     else url.searchParams.delete('f');
     url.hash = `#${slideIndex + 1}`;
-    history.replaceState(null, '', url);
+    history.replaceState(history.state, '', url);
     window.dispatchEvent(new PopStateEvent('popstate'));
     return true;
   }
@@ -706,10 +750,17 @@
       transformedSectionEl.style.transformOrigin = '';
       transformedSectionEl = null;
     }
+    lastTransformStr = '';
     currentAppliedZoom = 1;
     currentAppliedFocus = [50, 50];
-    zoomResetBtn.hidden = true;
-    spotlightSvg.style.opacity = '0';
+    if (!lastZoomBtnHidden) {
+      zoomResetBtn.hidden = true;
+      lastZoomBtnHidden = true;
+    }
+    if (lastSpotOpacity !== '0') {
+      spotlightSvg.style.opacity = '0';
+      lastSpotOpacity = '0';
+    }
   }
 
   function smootherstep(u) {
@@ -753,31 +804,49 @@
     let tx = 0;
     let ty = 0;
     if (sectionEl && effZ > 1.002) {
-      if (transformedSectionEl && transformedSectionEl !== sectionEl) {
-        transformedSectionEl.style.transform = '';
-        transformedSectionEl.style.transformOrigin = '';
+      if (transformedSectionEl !== sectionEl) {
+        if (transformedSectionEl) {
+          transformedSectionEl.style.transform = '';
+          transformedSectionEl.style.transformOrigin = '';
+        }
+        sectionEl.style.transformOrigin = '0 0';
+        lastTransformStr = '';
+        transformedSectionEl = sectionEl;
       }
       const halfSpan = 0.5 / effZ;
       const cx = Math.max(halfSpan, Math.min(1 - halfSpan, effFx / 100));
       const cy = Math.max(halfSpan, Math.min(1 - halfSpan, effFy / 100));
       tx = vbW * (0.5 - cx * effZ);
       ty = vbH * (0.5 - cy * effZ);
-      sectionEl.style.transformOrigin = '0 0';
-      sectionEl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effZ.toFixed(4)})`;
-      transformedSectionEl = sectionEl;
+      const nextTransform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${effZ.toFixed(4)})`;
+      if (nextTransform !== lastTransformStr) {
+        sectionEl.style.transform = nextTransform;
+        lastTransformStr = nextTransform;
+      }
       currentAppliedZoom = Math.round(effZ * 100) / 100;
       currentAppliedFocus = [Math.round(cx * 1000) / 10, Math.round(cy * 1000) / 10];
-      zoomResetBtn.hidden = false;
-      zoomResetBtn.textContent = userZoom > 1.002 ? `${effZ.toFixed(2).replace(/\.?0+$/, '')}× ↺` : `${effZ.toFixed(2).replace(/\.?0+$/, '')}×`;
+      if (lastZoomBtnHidden) {
+        zoomResetBtn.hidden = false;
+        lastZoomBtnHidden = false;
+      }
+      const nextZoomText = userZoom > 1.002 ? `${effZ.toFixed(2).replace(/\.?0+$/, '')}× ↺` : `${effZ.toFixed(2).replace(/\.?0+$/, '')}×`;
+      if (nextZoomText !== lastZoomBtnText) {
+        zoomResetBtn.textContent = nextZoomText;
+        lastZoomBtnText = nextZoomText;
+      }
     } else {
       if (transformedSectionEl) {
         transformedSectionEl.style.transform = '';
         transformedSectionEl.style.transformOrigin = '';
         transformedSectionEl = null;
+        lastTransformStr = '';
       }
       currentAppliedZoom = 1;
       currentAppliedFocus = [50, 50];
-      zoomResetBtn.hidden = true;
+      if (!lastZoomBtnHidden) {
+        zoomResetBtn.hidden = true;
+        lastZoomBtnHidden = true;
+      }
     }
 
     // Spotlight vignette cutout aligned with live camera transform
@@ -792,15 +861,30 @@
       const ry = Math.max(0, Math.min(1000, ((ty + (spot[1] / 100) * vbH * effZ) / vbH) * 1000));
       const rw = Math.max(10, Math.min(1000 - rx, spot[2] * effZ * 10));
       const rh = Math.max(10, Math.min(1000 - ry, spot[3] * effZ * 10));
-      spotlightDim.setAttribute('d', `M0,0H1000V1000H0ZM${rx.toFixed(1)},${ry.toFixed(1)}h${rw.toFixed(1)}v${rh.toFixed(1)}h-${rw.toFixed(1)}Z`);
-      spotlightFrame.setAttribute('x', rx.toFixed(1));
-      spotlightFrame.setAttribute('y', ry.toFixed(1));
-      spotlightFrame.setAttribute('width', rw.toFixed(1));
-      spotlightFrame.setAttribute('height', rh.toFixed(1));
-      spotlightSvg.style.opacity = alpha.toFixed(3);
-    } else {
+      const rxStr = rx.toFixed(1);
+      const ryStr = ry.toFixed(1);
+      const rwStr = rw.toFixed(1);
+      const rhStr = rh.toFixed(1);
+      const dStr = `M0,0H1000V1000H0ZM${rxStr},${ryStr}h${rwStr}v${rhStr}h-${rwStr}Z`;
+      const opStr = alpha.toFixed(3);
+      if (dStr !== lastSpotD) { spotlightDim.setAttribute('d', dStr); lastSpotD = dStr; }
+      if (rxStr !== lastSpotX) { spotlightFrame.setAttribute('x', rxStr); lastSpotX = rxStr; }
+      if (ryStr !== lastSpotY) { spotlightFrame.setAttribute('y', ryStr); lastSpotY = ryStr; }
+      if (rwStr !== lastSpotW) { spotlightFrame.setAttribute('width', rwStr); lastSpotW = rwStr; }
+      if (rhStr !== lastSpotH) { spotlightFrame.setAttribute('height', rhStr); lastSpotH = rhStr; }
+      if (opStr !== lastSpotOpacity) { spotlightSvg.style.opacity = opStr; lastSpotOpacity = opStr; }
+    } else if (lastSpotOpacity !== '0') {
       spotlightSvg.style.opacity = '0';
+      lastSpotOpacity = '0';
     }
+  }
+
+  function seekControllerIfChanged(ctl, targetT, segIdx) {
+    const prev = lastStageSeek.get(ctl);
+    if (prev && prev.seg === segIdx && Math.abs(prev.t - targetT) <= 1e-4) return;
+    lastStageSeek.set(ctl, { t: targetT, seg: segIdx });
+    if (segIdx !== undefined) ctl.seek(targetT, segIdx);
+    else ctl.seek(targetT);
   }
 
   function seekStageControllers(activeSvg, loc) {
@@ -841,15 +925,16 @@
         const targetT = anyFit
           ? effFrom + (seg.to - effFrom) * Math.max(0, Math.min(1, elapsed / span))
           : Math.min(seg.to, effFrom + elapsed * (seg.speed || 1));
-        ctl.seek(targetT, segIdx);
+        seekControllerIfChanged(ctl, targetT, segIdx);
       } else {
         const dur = typeof ctl.getDuration === 'function' ? Number(ctl.getDuration()) : (Number(ctl.duration) || 0);
-        if (dur > 0) ctl.seek(Math.min(dur, Math.max(0, loc.time - slide.start)));
+        if (dur > 0) seekControllerIfChanged(ctl, Math.min(dur, Math.max(0, loc.time - slide.start)), undefined);
       }
     }
   }
 
   function applyVisualState(time, allowCue = false) {
+    if (!watchActive) return;
     const loc = locateTime(time);
     const { slide, beat, slideIndex } = loc;
     const targetFrag = Math.max(0, Math.min(slide.fragmentCount, beat.step));
@@ -869,8 +954,7 @@
     }
     lastSectionIdx = slide.sectionIndex ?? -1;
 
-    const svgs = document.querySelectorAll('svg[data-marpit-svg]');
-    const activeSvg = svgs[slideIndex];
+    const activeSvg = slideSvgs[slideIndex] || document.querySelectorAll('svg[data-marpit-svg]')[slideIndex];
 
     // Subtle 180ms cross-dissolve when advancing slides during playback
     if (allowCue && playing && prevSlideIdx >= 0 && slideIndex !== prevSlideIdx && activeSvg?.animate) {
@@ -890,7 +974,11 @@
 
     // Update scrubber & time text
     if (!scrubbing) scrubber.value = loc.time.toFixed(2);
-    timeEl.textContent = `${fmtTime(loc.time)} / ${fmtTime(timeline.duration)}`;
+    const nextTimeText = `${fmtTime(loc.time)} / ${fmtTime(timeline.duration)}`;
+    if (nextTimeText !== lastTimeText) {
+      lastTimeText = nextTimeText;
+      timeEl.textContent = nextTimeText;
+    }
 
     if (slideIndex !== lastUiSlideIdx) {
       lastUiSlideIdx = slideIndex;
@@ -987,7 +1075,7 @@
         url.searchParams.delete('t');
         if (appliedFragIdx <= 0) url.searchParams.delete('f');
       }
-      history.replaceState(null, '', url);
+      history.replaceState(history.state, '', url);
     } catch {}
   }
 
@@ -1070,6 +1158,10 @@
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', bubbles: true, cancelable: true }));
     }
     watchActive = true;
+    lastStageSeek = new WeakMap();
+    lastWatchBounds = null;
+    lastSlotW = 0;
+    lastSlotH = 0;
     appliedSlideIdx = -1;
     appliedFragIdx = -1;
     lastUiSlideIdx = -1;
@@ -1112,6 +1204,10 @@
     userPanY = 0;
     clearSlideCamera();
     watchActive = false;
+    if (stageRectRaf) { cancelAnimationFrame(stageRectRaf); stageRectRaf = 0; }
+    lastWatchBounds = null;
+    lastSlotW = 0;
+    lastSlotH = 0;
     syncLayoutClasses();
     document.body.style.removeProperty('--xarp-watch-left');
     document.body.style.removeProperty('--xarp-watch-top');
@@ -1189,16 +1285,40 @@
 
   zoomResetBtn.addEventListener('click', () => setUserZoom(1, 0, 0));
 
-  playerCol.addEventListener('wheel', event => {
-    if (!watchActive || !(event.altKey || event.ctrlKey)) return;
-    event.preventDefault();
-    const rect = stageSlot.getBoundingClientRect();
-    const px = rect.width > 0 ? ((event.clientX - rect.left) / rect.width) * 100 - 50 : userPanX;
-    const py = rect.height > 0 ? ((event.clientY - rect.top) / rect.height) * 100 - 50 : userPanY;
-    const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
-    const nextZ = Math.round(Math.max(1, Math.min(3, userZoom * factor)) * 100) / 100;
-    setUserZoom(nextZ, nextZ > 1.02 ? px : 0, nextZ > 1.02 ? py : 0);
-  }, { passive: false });
+  function hasScrollableAncestor(target, boundary) {
+    for (let node = target instanceof Element ? target : null; node && node !== boundary; node = node.parentElement) {
+      const cs = getComputedStyle(node);
+      const canScrollY = /(auto|scroll|overlay)/.test(cs.overflowY) && node.scrollHeight > node.clientHeight + 1;
+      const canScrollX = /(auto|scroll|overlay)/.test(cs.overflowX) && node.scrollWidth > node.clientWidth + 1;
+      if (canScrollY || canScrollX) return true;
+    }
+    return false;
+  }
+
+  window.addEventListener('wheel', event => {
+    if (!watchActive) return;
+    const target = event.target instanceof Element ? event.target : null;
+    const marpParent = target?.closest('.bespoke-marp-parent');
+    if (event.altKey || event.ctrlKey) {
+      const overPlayer = Boolean(
+        target && (playerCol.contains(target) || stageOverlay.contains(target) || marpParent)
+      );
+      if (!overPlayer) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const rect = stageSlot.getBoundingClientRect();
+      const px = rect.width > 0 ? ((event.clientX - rect.left) / rect.width) * 100 - 50 : userPanX;
+      const py = rect.height > 0 ? ((event.clientY - rect.top) / rect.height) * 100 - 50 : userPanY;
+      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
+      const nextZ = Math.round(Math.max(1, Math.min(3, userZoom * factor)) * 100) / 100;
+      setUserZoom(nextZ, nextZ > 1.02 ? px : 0, nextZ > 1.02 ? py : 0);
+      return;
+    }
+    if ((marpParent && !hasScrollableAncestor(target, marpParent)) || (target && stageOverlay.contains(target))) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, { capture: true, passive: false });
 
   exitBtn.addEventListener('click', closeWatch);
 
@@ -1211,22 +1331,29 @@
   });
   document.addEventListener('fullscreenchange', () => {
     fullscreenBtn.textContent = document.fullscreenElement ? 'Exit Fullscreen' : 'Fullscreen';
-    requestAnimationFrame(syncStageRect);
+    scheduleStageRect();
   });
 
   // Pause narration cleanly if user enters Edit Mode or Drawing Mode
+  let wasDrawing = document.body.classList.contains('xarp-drawing-active');
   new MutationObserver(() => {
-    if (!watchActive) return;
+    const isDrawing = document.body.classList.contains('xarp-drawing-active');
+    if (!watchActive) {
+      wasDrawing = isDrawing;
+      return;
+    }
     if (document.body.classList.contains('xarp-edit-active')) {
+      wasDrawing = isDrawing;
       closeWatch();
       return;
     }
-    if (document.body.classList.contains('xarp-drawing-active')) {
+    if (isDrawing) {
       if (playing) pause();
       clearSlideCamera();
-    } else {
+    } else if (wasDrawing) {
       applyVisualState(currentTime, false);
     }
+    wasDrawing = isDrawing;
   }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
 
   // Keyboard shortcuts
@@ -1300,6 +1427,9 @@
       event.preventDefault();
       event.stopImmediatePropagation();
       fullscreenBtn.click();
+    } else if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(key) || lower === 'o' || lower === 'p') {
+      event.preventDefault();
+      event.stopImmediatePropagation();
     } else if (key === 'Escape' && !document.fullscreenElement && !document.body.classList.contains('xarp-drawing-active')) {
       const pickerOpen = document.querySelector('.xarp-color-scheme-picker.is-open');
       if (pickerOpen) return;

@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { copyFile, cp, lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { load } from 'cheerio';
@@ -29,6 +29,27 @@ const packageRoot = fileURLToPath(new URL('../', import.meta.url));
 const themeRoot = join(packageRoot, 'themes/chao-ui');
 const browserRoot = fileURLToPath(new URL('./browser/', import.meta.url));
 const packageInfo = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8')) as { version: string };
+const CJK_FONT_DIRS = new Set(['sarasa-mono-sc', 'ibm-plex-sans-sc', 'ibm-plex-sans-tc']);
+const CJK_SIGNAL_RE = /[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]|zh-|pf-zh-|pf-slide-(?:sc|tc|hc)|pf-code-cjk|Sarasa|IBM Plex Sans SC|IBM Plex Sans TC/;
+const TEXT_ASSET_EXTS = new Set(['.html', '.htm', '.svg', '.css', '.js', '.mjs', '.cjs', '.json', '.md', '.txt', '.xml']);
+
+async function directoryHasCjkText(dir: string): Promise<boolean> {
+  let entries;
+  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return false; }
+  for (const entry of entries) {
+    if (entry.name.startsWith('.') || entry.name === '_xarp') continue;
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (await directoryHasCjkText(full)) return true;
+    } else if (entry.isFile() && TEXT_ASSET_EXTS.has(extname(entry.name).toLowerCase())) {
+      try {
+        const info = await lstat(full);
+        if (info.size <= 2 * 1024 * 1024 && CJK_SIGNAL_RE.test(await readFile(full, 'utf8'))) return true;
+      } catch { /* Ignore unreadable files during scan. */ }
+    }
+  }
+  return false;
+}
 
 export async function resolveProject(options: BuildOptions) {
   requireValue(typeof options.input === 'string' && options.input.length > 0, 'Choose a Markdown input file');
@@ -119,7 +140,7 @@ async function stageProjectAssets(options: BuildOptions, project: Awaited<Return
   }
   // Images inserted by the editor travel with every build, even with explicit assets.
   const inserted = join(adjacent, 'xarp');
-  if (await pathExists(inserted)) {
+  if (options.assets !== undefined && !targets.has('assets') && !targets.has('assets/xarp') && await pathExists(inserted)) {
     const source = await containedFile(project.cwd, inserted);
     requireValue(!isWithin(source, project.output) && !isWithin(project.output, source), 'Inserted images must not include the output directory');
     await copyTree(source, join(stage, 'assets/xarp'), project.cwd);
@@ -139,9 +160,11 @@ export async function build(options: BuildOptions): Promise<BuildResult> {
   requireValue(typeof requestedTheme === 'string' && requestedTheme.length > 0, 'Choose a theme name or CSS file');
   let theme = requestedTheme;
   let customTheme: string | undefined;
+  let customThemeCss: string | undefined;
   if (/\.css$/i.test(requestedTheme)) {
     customTheme = await containedFile(project.cwd, requestedTheme);
-    theme = (await readFile(customTheme, 'utf8')).match(/@theme\s+([^\s*]+)/)?.[1] ?? '';
+    customThemeCss = await readFile(customTheme, 'utf8');
+    theme = customThemeCss.match(/@theme\s+([^\s*]+)/)?.[1] ?? '';
     requireValue(theme, 'A custom theme needs an @theme name');
   } else {
     requireValue(['chao-ui', 'default', 'gaia', 'uncover'].includes(theme), `Unknown theme: ${theme}. Supply its CSS file as the theme option.`);
@@ -153,8 +176,22 @@ export async function build(options: BuildOptions): Promise<BuildResult> {
   try {
     await mkdir(join(stage, '_xarp'), { recursive: true });
     await copyFile(join(browserRoot, 'RENDERER-LICENSES.txt'), join(stage, '_xarp/RENDERER-LICENSES.txt'));
-    await cp(themeRoot, join(stage, '_xarp/theme'), { recursive: true });
     await stageProjectAssets(options, project, stage);
+    const includeCjkFonts = CJK_SIGNAL_RE.test(original)
+      || (options.sections !== undefined && CJK_SIGNAL_RE.test(JSON.stringify(options.sections)))
+      || (customThemeCss !== undefined && CJK_SIGNAL_RE.test(customThemeCss))
+      || await directoryHasCjkText(stage);
+    const vendorRoot = join(themeRoot, 'vendor');
+    await cp(themeRoot, join(stage, '_xarp/theme'), {
+      recursive: true,
+      filter: includeCjkFonts
+        ? undefined
+        : src => {
+          const rel = relative(vendorRoot, src).split('\\').join('/');
+          const top = rel.split('/')[0];
+          return !top || !CJK_FONT_DIRS.has(top);
+        },
+    });
     const assets = await stagePluginAssets(plugins, stage);
     const markdown = selectedMarkdown(document, options.slides);
     // Marp's file discovery excludes dotfiles, even when explicitly supplied.
@@ -313,6 +350,7 @@ export async function build(options: BuildOptions): Promise<BuildResult> {
     }
     const buildRevision = hash(JSON.stringify({
       source: document.revision, version: packageInfo.version, theme,
+      cjkFonts: includeCjkFonts,
       colorScheme: usesPalettes ? colorScheme : undefined, paletteHash,
       narration: narrationJson ? hash(narrationJson) : undefined,
       themeBytes: hash(await readFile(customTheme ?? join(themeRoot, 'slides.css'))),
@@ -334,6 +372,7 @@ export async function build(options: BuildOptions): Promise<BuildResult> {
     await rm(input); await rm(configPath);
     requireValue(await readFile(project.input, 'utf8') === original, 'Source changed during the build. Build again.');
     requireValue(await outputIsOwned(project.output), 'Output changed during the build');
+    await chmod(stage, 0o755);
     const backup = join(dirname(project.output), `.xarp-old-${randomUUID()}`);
     const exists = await pathExists(project.output);
     if (exists) await rename(project.output, backup);

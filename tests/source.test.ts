@@ -61,6 +61,18 @@ test('heading dividers in front matter or comments disable source editing', () =
     expect(parseSource(source).editingError).toContain('headingDivider');
     expect(() => updateSlideInSource(source, 'slide-1', { markdown: '# Changed' })).toThrow('headingDivider');
   }
+  for (const allowed of [
+    '# A\n\nMentioning headingDivider: 1 in prose.\n',
+    '# A\n\n```yaml\nheadingDivider: 1\n```\n',
+    '# A\n\n    <!-- headingDivider: 1 -->\n',
+    '---\nheadingDivider: false\n---\n# A\n',
+  ]) {
+    expect(parseSource(allowed).editingError).toBeUndefined();
+  }
+});
+
+test('indented code blocks do not leak comment directives', () => {
+  expect(parseSource('# A\n\n    <!-- theme: gaia -->\n').theme).toBeUndefined();
 });
 
 test('single-slide updates reject new boundaries, marker changes and mixed payloads', () => {

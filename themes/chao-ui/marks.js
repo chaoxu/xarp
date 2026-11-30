@@ -610,9 +610,20 @@ export function sampleSvgSubpaths(d, samplesPerCurve = 12) {
     }
     const need = SVG_CMD_NEED[cmd];
     if (need == null) return null;
+    const isArc = cmd === "A" || cmd === "a";
     for (let k = 0; k < need; k++) {
-      const v = scanSvgNum(raw, len);
-      if (!Number.isFinite(v)) return null;
+      let v;
+      if (isArc && (k === 3 || k === 4)) {
+        const ci = skipSvgSep(raw, len, SVG_SCAN_POS.i);
+        if (ci >= len) return null;
+        const ch = raw.charCodeAt(ci);
+        if (ch !== 48 && ch !== 49) return null;
+        SVG_SCAN_POS.i = ci + 1;
+        v = ch - 48;
+      } else {
+        v = scanSvgNum(raw, len);
+        if (!Number.isFinite(v)) return null;
+      }
       SVG_NUM_ARGS[k] = v;
     }
     const a = SVG_NUM_ARGS;
@@ -1045,7 +1056,6 @@ function chiseledPolylineData(pts, roughness, seed, closed = false) {
     const steps = segLen > 32 ? Math.min(5, Math.ceil(segLen / 34)) : 1;
     const amp = Math.min(rgh * 1.35, segLen * 0.055);
     for (let s = 0; s < steps; s++) {
-      if (i > 0 && s === 0) continue;
       const u = s / steps;
       const jx = (s === 0 && i === 0) ? 0 : (rand() - 0.5) * amp * 2;
       const jy = (s === 0 && i === 0) ? 0 : (rand() - 0.5) * amp * 2;
@@ -2920,8 +2930,12 @@ export function buildGraphSpec(graph, G, opts = {}) {
     let geom;
     if (Math.abs(bend) > 1e-3) {
       const nx = -uy, ny = ux;
-      const p0 = resolveGraphNodePort(u, clamp(ux + nx * bend, -1, 1), clamp(uy + ny * bend, -1, 1), pad);
-      const p1 = resolveGraphNodePort(v, clamp(-ux + nx * bend, -1, 1), clamp(-uy + ny * bend, -1, 1), pad);
+      const d0x = ux + nx * bend, d0y = uy + ny * bend;
+      const d0L = hypot2(d0x, d0y) || 1;
+      const d1x = -ux + nx * bend, d1y = -uy + ny * bend;
+      const d1L = hypot2(d1x, d1y) || 1;
+      const p0 = resolveGraphNodePort(u, d0x / d0L, d0y / d0L, pad);
+      const p1 = resolveGraphNodePort(v, d1x / d1L, d1y / d1L, pad);
       const midX = (p0[0] + p1[0]) * 0.5 + nx * bend * L * 0.5;
       const midY = (p0[1] + p1[1]) * 0.5 + ny * bend * L * 0.5;
       geom = `M ${f2(p0[0])} ${f2(p0[1])} Q ${f2(midX)} ${f2(midY)} ${f2(p1[0])} ${f2(p1[1])}`;
@@ -3614,11 +3628,18 @@ function ensurePatternDef(svgEl, patSpec, defIdsOut) {
 
 function hostSignature(el) {
   const root = typeof document !== "undefined" ? document.documentElement : null;
+  const body = typeof document !== "undefined" ? document.body : null;
   const s1 = readDatasetScheme(el);
+  const anc = el && typeof el.closest === "function"
+    ? el.closest("[data-pf-style],[data-hrs-style],[data-color-scheme],[data-xarp-color-scheme]")
+    : null;
+  const sAnc = anc && anc !== el && anc !== root ? readDatasetScheme(anc) : "";
   const s2 = readDatasetScheme(root);
   const t1 = el && el.dataset ? el.dataset.theme || "" : "";
   const t2 = root && root.dataset ? root.dataset.theme || "" : "";
-  return `${s1}|${s2}|${t1}|${t2}`;
+  const c1 = root && typeof root.className === "string" ? root.className : "";
+  const c2 = body && typeof body.className === "string" ? body.className : "";
+  return `${s1}|${sAnc}|${s2}|${t1}|${t2}|${c1}|${c2}`;
 }
 
 function computeLayoutKey(unitSpecs, className, forceGroup) {
@@ -3660,9 +3681,11 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
   let lastOverrides = undefined;
   let lastSig = "";
   let inFrame = false;
+  let frameSeq = 0;
   let prevExact = new Map();
   let activeExact = new Map();
   const freeByLayout = new Map();
+  const scratchGroup = doc.createElementNS(SVG_NS, "g");
 
   function syncGrammar(overrides = grammarOverrides) {
     cachedG = markGrammar(target, overrides);
@@ -3672,14 +3695,37 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
   }
 
   let autoContainer = null;
+  let reconciling = false;
+  let cursorIdx = 0;
+  let lastPlaced = null;
+
+  function endFrame() {
+    if (reconciling && autoContainer) {
+      const kids = autoContainer.children;
+      if (kids) {
+        for (let i = kids.length - 1; i >= 0; i--) {
+          const child = kids[i];
+          if (child.__pfLayoutKey && child.__pfUsedFrame !== frameSeq) {
+            autoContainer.removeChild(child);
+          }
+        }
+      }
+    }
+    reconciling = false;
+    cursorIdx = 0;
+    lastPlaced = null;
+  }
 
   function beginFrame(overrides = grammarOverrides) {
+    if (reconciling) endFrame();
     autoContainer = null;
     inFrame = true;
+    frameSeq += 1;
     if (prevExact.size > 0) {
       for (const bucket of prevExact.values()) {
-        for (let i = 0; i < bucket.length; i++) {
-          const nd = bucket[i];
+        for (let i = bucket.idx; i < bucket.list.length; i++) {
+          const nd = bucket.list[i];
+          if (nd.parentNode) continue;
           const lk = nd.__pfLayoutKey;
           if (!lk) continue;
           let fb = freeByLayout.get(lk);
@@ -3702,6 +3748,7 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
   }
 
   function frame(containerEl = svgEl, overrides = grammarOverrides) {
+    if (reconciling) endFrame();
     const c = containerEl || svgEl;
     if (c === svgEl && svgEl.__pfDefs && svgEl.__pfDefs.el) {
       const keep = svgEl.__pfDefs.el;
@@ -3719,13 +3766,72 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
     return g;
   }
 
+  function reconcileFrame(containerEl = svgEl, overrides = grammarOverrides) {
+    if (reconciling) endFrame();
+    const c = containerEl || svgEl;
+    const defsEl = c === svgEl && svgEl.__pfDefs && svgEl.__pfDefs.el ? svgEl.__pfDefs.el : null;
+    const kids = c.children;
+    if (kids) {
+      for (let i = kids.length - 1; i >= 0; i--) {
+        const child = kids[i];
+        if (!child.__pfLayoutKey && child !== defsEl) c.removeChild(child);
+      }
+    }
+    const g = beginFrame(overrides);
+    autoContainer = c;
+    reconciling = true;
+    cursorIdx = 0;
+    lastPlaced = null;
+    return g;
+  }
+
+  function attachToAutoContainer(node) {
+    if (!autoContainer) return;
+    if (!reconciling) {
+      autoContainer.appendChild(node);
+      return;
+    }
+    const kids = autoContainer.children;
+    const defsEl = autoContainer === svgEl && svgEl.__pfDefs && svgEl.__pfDefs.el ? svgEl.__pfDefs.el : null;
+    if (lastPlaced && lastPlaced.parentNode === autoContainer && kids && kids[cursorIdx - 1] !== lastPlaced) {
+      let found = -1;
+      for (let i = 0; i < kids.length; i++) {
+        if (kids[i] === lastPlaced) { found = i; break; }
+      }
+      if (found >= 0) cursorIdx = found + 1;
+    }
+    while (defsEl && kids && kids[cursorIdx] === defsEl) cursorIdx++;
+    const cur = kids && cursorIdx < kids.length ? kids[cursorIdx] : null;
+    if (node === cur) {
+      lastPlaced = node;
+      cursorIdx++;
+      return;
+    }
+    if (node.parentNode === autoContainer) {
+      let oldIdx = -1;
+      if (kids) {
+        for (let i = 0; i < kids.length; i++) {
+          if (kids[i] === node) { oldIdx = i; break; }
+        }
+      }
+      autoContainer.removeChild(node);
+      if (oldIdx >= 0 && oldIdx < cursorIdx) cursorIdx--;
+    }
+    const ref = kids && cursorIdx < kids.length ? kids[cursorIdx] : null;
+    if (ref) autoContainer.insertBefore(node, ref);
+    else autoContainer.appendChild(node);
+    lastPlaced = node;
+    cursorIdx++;
+  }
+
   function storeActive(poolKey, node) {
+    node.__pfUsedFrame = frameSeq;
     let bucket = activeExact.get(poolKey);
     if (!bucket) {
-      bucket = [];
+      bucket = { list: [], idx: 0 };
       activeExact.set(poolKey, bucket);
     }
-    bucket.push(node);
+    bucket.list.push(node);
   }
 
   function applySpecToLeaf(leaf, sp, defIds) {
@@ -3787,15 +3893,16 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
 
   function emit(geomKey, rawOp, className, buildUnitFn, forceGroup = false) {
     const alpha = clamp(rawOp ?? 1, 0, 1);
-    if (alpha < 0.002) return doc.createElementNS(SVG_NS, "g");
+    if (alpha < 0.002) return autoContainer ? scratchGroup : doc.createElementNS(SVG_NS, "g");
     const qOp = Math.round(alpha * 1000);
     const poolKey = className || forceGroup ? `${geomKey}|c:${className || ""}|g:${forceGroup ? 1 : 0}` : geomKey;
 
     if (inFrame) {
       const bucket = prevExact.get(poolKey);
-      while (bucket && bucket.length > 0) {
-        const cand = bucket.pop();
-        if (!cand.parentNode) {
+      while (bucket && bucket.idx < bucket.list.length) {
+        const cand = bucket.list[bucket.idx++];
+        const canReuse = cand.__pfUsedFrame !== frameSeq && (!cand.parentNode || (reconciling && cand.parentNode === autoContainer));
+        if (canReuse) {
           if (cand.__pfDefIds) {
             const dp = getDefsPool(svgEl);
             for (let i = 0; i < cand.__pfDefIds.length; i++) dp.active.add(cand.__pfDefIds[i]);
@@ -3805,21 +3912,21 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
             cand.__pfQOp = qOp;
           }
           storeActive(poolKey, cand);
-          if (autoContainer) autoContainer.appendChild(cand);
+          attachToAutoContainer(cand);
           return cand;
         }
       }
     }
 
     const unitSpecs = getCachedUnitSpecs(geomKey, buildUnitFn);
-    if (!unitSpecs.length) return doc.createElementNS(SVG_NS, "g");
+    if (!unitSpecs.length) return autoContainer ? scratchGroup : doc.createElementNS(SVG_NS, "g");
     const layoutKey = computeLayoutKey(unitSpecs, className, forceGroup);
 
     if (inFrame) {
       const fb = freeByLayout.get(layoutKey);
       while (fb && fb.length > 0) {
         const cand = fb.pop();
-        if (!cand.parentNode && !cand.__pfPinned) {
+        if (!cand.parentNode && !cand.__pfPinned && cand.__pfUsedFrame !== frameSeq) {
           const leaves = cand.__pfLeaves;
           let defIds = null;
           for (let i = 0; i < unitSpecs.length; i++) {
@@ -3831,7 +3938,7 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
           applyRecycledAlpha(cand, alpha);
           cand.__pfQOp = qOp;
           storeActive(poolKey, cand);
-          if (autoContainer) autoContainer.appendChild(cand);
+          attachToAutoContainer(cand);
           return cand;
         }
       }
@@ -3841,15 +3948,15 @@ export function createSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
     applyRecycledAlpha(node, alpha);
     node.__pfQOp = qOp;
     if (inFrame) storeActive(poolKey, node);
-    if (autoContainer) autoContainer.appendChild(node);
+    attachToAutoContainer(node);
     return node;
   }
 
   const G = () => cachedG || syncGrammar();
-  return attachMarkMethods({ grammar: G, beginFrame, frame, syncGrammar }, G, emit, null);
+  return attachMarkMethods({ grammar: G, beginFrame, frame, reconcileFrame, endFrame, syncGrammar }, G, emit, null, scratchGroup);
 }
 
-function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
+function attachMarkMethods(api, getG, emitFn, emitStampFn = null, scratchNode = null) {
   api.dot = function dot(cx, cy, r, opts = {}) {
     const curG = getG();
     if (emitStampFn && curG.node !== "pixel") {
@@ -3935,7 +4042,7 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     const curG = getG();
     const seed = opts.seed ?? anchorSeed3(0x736567, x1, y1, Math.round(Math.atan2(y2 - y1, x2 - x1) * 32));
     const progQ = opts.progress != null ? Math.round(clamp(opts.progress, 0, 1) * 1000) : 1000;
-    const gk = `s|${curG.id}|${f2(x1)},${f2(y1)},${f2(x2)},${f2(y2)}|${opts.role || ""}|${opts.stroke ?? ""}|${opts.strokeWidth ?? ""}|${opts.dash || ""}|${opts.lineCap || ""}|${progQ}|${seed}`;
+    const gk = `s|${curG.id}|${f2(x1)},${f2(y1)},${f2(x2)},${f2(y2)}|${opts.role || ""}|${opts.stroke ?? ""}|${opts.strokeWidth ?? ""}|${opts.dash || ""}|${opts.lineCap || ""}|${opts.forceBrush ? 1 : 0}|${progQ}|${seed}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildCurveSpec([[x1, y1], [x2, y2]], curG, { ...opts, opacity: 1, seed }), false);
   };
 
@@ -3966,7 +4073,8 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     const curG = getG();
     const seed = opts.seed ?? anchorSeed4(0x61786973, x1, y1, x2, y2);
     const tKey = Array.isArray(opts.ticks) ? opts.ticks.join(",") : String(opts.ticks ?? "");
-    const gk = `ax|${curG.id}|${f2(x1)},${f2(y1)},${f2(x2)},${f2(y2)}|${opts.role || ""}|${opts.stroke ?? ""}|${opts.strokeWidth ?? ""}|${opts.arrow === false ? 0 : 1}|${tKey}|${opts.tickSize ?? ""}|${seed}`;
+    const progQ = opts.progress != null ? Math.round(clamp(opts.progress, 0, 1) * 1000) : 1000;
+    const gk = `ax|${curG.id}|${f2(x1)},${f2(y1)},${f2(x2)},${f2(y2)}|${opts.role || ""}|${opts.stroke ?? ""}|${opts.strokeWidth ?? ""}|${opts.arrow === false ? 0 : 1}|${tKey}|${opts.tickSize ?? ""}|${progQ}|${seed}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildAxisSpec(x1, y1, x2, y2, curG, { ...opts, opacity: 1, seed }), true);
   };
 
@@ -3996,7 +4104,7 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
       const rev = rawPts.slice().reverse();
       const seed = polylineAnchorSeed(0x636f6e, rawPts, opts.seed);
       const progQ = opts.progress != null ? Math.round(clamp(opts.progress, 0, 1) * 1000) : 1000;
-      const gk = `cn2|${curG.id}|${serializePointsKey(rawPts)}|${opts.role || ""}|${opts.stroke ?? ""}|${opts.strokeWidth ?? ""}|${progQ}|${seed}`;
+      const gk = `cn2|${curG.id}|${serializePointsKey(rawPts)}|${opts.role || ""}|${opts.stroke ?? ""}|${opts.strokeWidth ?? ""}|${opts.dash || ""}|${opts.headSize ?? ""}|${progQ}|${seed}`;
       return emitFn(gk, opts.opacity, opts.className, () => {
         const pFwd = prepareArrowGeometry(rawPts, curG, opts);
         const pBwd = prepareArrowGeometry(rev, curG, { ...opts, progress: 1 });
@@ -4044,9 +4152,11 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     const curG = getG();
     const [rx0, rx1] = scale.rangeX;
     const [ry0, ry1] = scale.rangeY;
+    const [dx0, dx1] = scale.domainX || [0, 1];
+    const [dy0, dy1] = scale.domainY || [0, 1];
     const xtKey = Array.isArray(opts.xTicks) ? opts.xTicks.map(f2).join(",") : String(opts.ticksX ?? 4);
     const ytKey = Array.isArray(opts.yTicks) ? opts.yTicks.map(f2).join(",") : String(opts.ticksY ?? 4);
-    const gk = `gd|${curG.id}|${f2(rx0)},${f2(rx1)},${f2(ry0)},${f2(ry1)}|${xtKey}|${ytKey}|${opts.axes === false ? 0 : 1}|${opts.role || ""}`;
+    const gk = `gd|${curG.id}|${f2(rx0)},${f2(rx1)},${f2(ry0)},${f2(ry1)}|${f2(dx0)},${f2(dx1)},${f2(dy0)},${f2(dy1)}|${scale.xScale || "linear"},${scale.yScale || "linear"}|${xtKey}|${ytKey}|${opts.axes === false ? 0 : 1}|${opts.role || ""}|${opts.gridStroke ?? ""}|${opts.stroke ?? ""}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildGridSpec(scale, curG, { ...opts, opacity: 1 }), true);
   };
 
@@ -4104,7 +4214,7 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     const p0 = sc ? sc.pt(xRange[0], yRange[0]) : [xRange[0], yRange[0]];
     const p1 = sc ? sc.pt(xRange[1], yRange[1]) : [xRange[1], yRange[1]];
     const capKey = opts.capY != null ? f2(sc ? sc.y(opts.capY) : opts.capY) : "";
-    const gk = `bx2|${curG.id}|${f2(p0[0])},${f2(p0[1])},${f2(p1[0])},${f2(p1[1])}|${capKey}|${opts.dashed ? 1 : 0}|${opts.role || ""}|${opts.weight || ""}`;
+    const gk = `bx2|${curG.id}|${f2(p0[0])},${f2(p0[1])},${f2(p1[0])},${f2(p1[1])}|${capKey}|${opts.dashed ? 1 : 0}|${opts.role || ""}|${opts.weight || ""}|${opts.fill ?? ""}|${opts.stroke ?? ""}|${opts.fillOpacity ?? ""}|${opts.capRole || ""}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildBox2dSpec(xRange, yRange, curG, { ...opts, opacity: 1 }), true);
   };
 
@@ -4171,12 +4281,12 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     let k = `gr|${curG.id}|${graphSpec.directed === false ? 0 : 1}|`;
     for (let i = 0; i < ns.length; i++) {
       const n = ns[i];
-      k += `${n.id}:${f1(n.x)},${f1(n.y)},${n.r ?? 8},${n.w ?? 0},${n.role || ""},${n.status || ""},${Math.round((n.opacity ?? 1) * 100)};`;
+      k += `${n.id}:${f1(n.x)},${f1(n.y)},${n.r ?? 8},${n.w ?? 0},${n.h ?? 0},${n.shape || ""},${n.role || ""},${n.fill ?? ""},${n.stroke ?? ""},${n.hollow ? 1 : 0},${n.status || ""},${Math.round((n.opacity ?? 1) * 100)};`;
     }
     k += "|";
     for (let i = 0; i < es.length; i++) {
       const e = es[i];
-      k += `${e.from}>${e.to},${e.role || ""},${f2(e.bend ?? 0)},${e.dashed ? 1 : 0},${Math.round((e.progress ?? 1) * 200)},${Math.round((e.opacity ?? 1) * 100)};`;
+      k += `${e.from}>${e.to},${e.role || ""},${e.stroke ?? ""},${e.width ?? e.strokeWidth ?? ""},${e.directed === false || e.directed === 0 ? 0 : 1},${f2(e.bend ?? 0)},${e.dashed ? 1 : 0},${Math.round((e.progress ?? 1) * 200)},${Math.round((e.opacity ?? 1) * 100)};`;
     }
     for (let i = 0; i < hs.length; i++) {
       const h = hs[i];
@@ -4206,9 +4316,10 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
 
   api.lanes = function lanes(x, y, w, h, rows = [], opts = {}) {
     const curG = getG();
-    const rKey = rows.map((r) => (r?.intervals || r || []).map((iv) => `${f2(iv.start)}-${f2(iv.end)}:${iv.role || ""}:${Math.round((iv.progress ?? 1) * 200)}`).join(",")).join("/");
+    const rKey = rows.map((r) => (r?.intervals || r || []).map((iv) => `${f2(iv.start)}-${f2(iv.end)}:${iv.role || ""}:${iv.weight || ""}:${iv.dashed ? 1 : 0}:${Math.round((iv.progress ?? 1) * 200)}`).join(",")).join("/");
     const curQ = opts.cursor != null ? f2(opts.cursor) : "";
-    const gk = `ln|${curG.id}|${f2(x)},${f2(y)},${f2(w)},${f2(h)}|${rKey}|${curQ}`;
+    const domKey = Array.isArray(opts.domain) ? `${f2(opts.domain[0])},${f2(opts.domain[1])}` : "";
+    const gk = `ln|${curG.id}|${f2(x)},${f2(y)},${f2(w)},${f2(h)}|${domKey}|${opts.laneGap ?? ""}|${opts.showTracks === false ? 0 : 1}|${rKey}|${curQ}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildLanesSpec(x, y, w, h, rows, curG, { ...opts, opacity: 1 }), true);
   };
 
@@ -4233,8 +4344,8 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     const gk = `fn|${curG.id}|${f2(x)},${f2(y)},${f2(w)},${f2(h)}|${stKey}`;
     const node = emitFn(gk, opts.opacity, opts.className, () => buildFunnelSpec(x, y, w, h, stages, curG, { ...opts, opacity: 1 }), true);
     const layout = computeFunnelLayout(x, y, w, h, stages, opts);
-    if (node && typeof node === "object") node.stages = layout;
-    return node || layout;
+    if (node && node !== scratchNode && typeof node === "object") node.stages = layout;
+    return (node && node !== scratchNode) ? node : layout;
   };
 
   const PATH_SAMPLE_CACHE = new WeakMap();
@@ -4276,7 +4387,8 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
 
   api.plaque = function plaque(x, y, w, h, opts = {}) {
     const curG = getG();
-    const gk = `plq|${curG.id}|${f2(x)},${f2(y)},${f2(w)},${f2(h)}|${opts.accentSide || "left"}|${opts.accentRole || opts.role || ""}|${opts.accent ?? ""}`;
+    const progQ = opts.progress != null ? Math.round(clamp(opts.progress, 0, 1) * 1000) : 1000;
+    const gk = `plq|${curG.id}|${f2(x)},${f2(y)},${f2(w)},${f2(h)}|${opts.accentSide || "left"}|${opts.accentRole || opts.role || ""}|${opts.accent ?? ""}|${opts.accentWidth ?? ""}|${opts.fill ?? ""}|${opts.stroke ?? ""}|${opts.strokeWidth ?? ""}|${opts.fillOpacity ?? ""}|${progQ}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildPlaqueSpec(x, y, w, h, curG, { ...opts, opacity: 1 }), true);
   };
 
@@ -4296,8 +4408,10 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
   api.octantRoom = function octantRoom(octant, opts = {}) {
     const curG = getG();
     const o = octant.origin;
+    const ax = octant.axes || {};
+    const axKey = `${ax.x ? ax.x.map(f1).join(",") : ""};${ax.y ? ax.y.map(f1).join(",") : ""};${ax.z ? ax.z.map(f1).join(",") : ""}`;
     const subKey = Array.isArray(opts.subbox) ? opts.subbox.map(f2).join(",") : "";
-    const gk = `oct|${curG.id}|${f1(o[0])},${f1(o[1])}|${opts.ticks ?? 3}|${subKey}|${opts.subboxRole || ""}|${opts.subboxDashed ? 1 : 0}`;
+    const gk = `oct|${curG.id}|${f1(o[0])},${f1(o[1])}|${axKey}|${opts.ticks ?? 3}|${subKey}|${opts.subboxRole || ""}|${opts.subboxDashed ? 1 : 0}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildOctantRoomSpec(octant, curG, { ...opts, opacity: 1 }), true);
   };
 
@@ -4329,10 +4443,12 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     const curG = getG();
     const [rx0, rx1] = scale ? scale.rangeX : [0, 1];
     const [ry0, ry1] = scale ? scale.rangeY : [0, 1];
+    const [dx0, dx1] = scale && scale.domainX ? scale.domainX : [0, 1];
+    const [dy0, dy1] = scale && scale.domainY ? scale.domainY : [0, 1];
     const xr = (opts.xRange || [0, 4]).join(",");
     const yr = (opts.yRange || [0, 4]).join(",");
     const pKey = opts.insidePoly ? serializePointsKey(opts.insidePoly) : "";
-    const gk = `lat|${curG.id}|${f1(rx0)},${f1(rx1)},${f1(ry0)},${f1(ry1)}|${xr}|${yr}|${opts.step ?? 1}|${pKey}|${opts.hideOutside ? 1 : 0}`;
+    const gk = `lat|${curG.id}|${f1(rx0)},${f1(rx1)},${f1(ry0)},${f1(ry1)}|${f2(dx0)},${f2(dx1)},${f2(dy0)},${f2(dy1)}|${xr}|${yr}|${opts.step ?? 1}|${pKey}|${opts.hideOutside ? 1 : 0}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildLatticeSpec(scale, curG, { ...opts, opacity: 1 }), true);
   };
 
@@ -4340,8 +4456,10 @@ function attachMarkMethods(api, getG, emitFn, emitStampFn = null) {
     const curG = getG();
     const [rx0, rx1] = scale ? scale.rangeX : [0, 1];
     const [ry0, ry1] = scale ? scale.rangeY : [0, 1];
+    const [dx0, dx1] = scale && scale.domainX ? scale.domainX : [0, 1];
+    const [dy0, dy1] = scale && scale.domainY ? scale.domainY : [0, 1];
     const progQ = opts.progress != null ? Math.round(clamp(opts.progress, 0, 1) * 500) : 500;
-    const gk = `hsc|${curG.id}|${f1(rx0)},${f1(rx1)},${f1(ry0)},${f1(ry1)}|${f2(a[0])},${f2(a[1])},${f2(b)}|${opts.role || ""}|${opts.showNormal ? 1 : 0}|${progQ}`;
+    const gk = `hsc|${curG.id}|${f1(rx0)},${f1(rx1)},${f1(ry0)},${f1(ry1)}|${f2(dx0)},${f2(dx1)},${f2(dy0)},${f2(dy1)}|${f2(a[0])},${f2(a[1])},${f2(b)}|${opts.role || ""}|${opts.showNormal ? 1 : 0}|${progQ}`;
     return emitFn(gk, opts.opacity, opts.className, () => buildHalfspaceCutSpec(scale, a, b, curG, { ...opts, opacity: 1 }), true);
   };
 
@@ -4476,14 +4594,25 @@ function parsePointsAttr(pointsStr) {
 function resolveCssVarColor(raw, cs) {
   if (raw == null) return undefined;
   const s = String(raw).trim();
-  if (!s.startsWith("var(")) return s;
-  const m = s.match(/^var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,\s*([^)]+))?\)$/);
-  if (!m) return s;
+  if (!s.startsWith("var(") || !s.endsWith(")")) return s;
+  const inner = s.slice(4, -1).trim();
+  let comma = -1;
+  let depth = 0;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) { comma = i; break; }
+  }
+  const prop = (comma >= 0 ? inner.slice(0, comma) : inner).trim();
+  if (!/^--[a-zA-Z0-9_-]+$/.test(prop)) return s;
   if (cs) {
-    const val = cs.getPropertyValue(m[1]).trim();
+    const val = cs.getPropertyValue(prop).trim();
     if (val) return /^color-mix\(/i.test(val) ? rgba(parseRgb(val), 1) : val;
   }
-  return m[2] ? m[2].trim() : undefined;
+  if (comma < 0) return undefined;
+  const fallback = inner.slice(comma + 1).trim();
+  return fallback.startsWith("var(") ? resolveCssVarColor(fallback, cs) : fallback;
 }
 
 const PASSTHROUGH_ATTRS = ["id", "transform", "clip-path", "mask", "filter", "data-marpit-fragment", "role"];
@@ -4554,6 +4683,8 @@ export function hydrateSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
     for (let i = 0; i < snapshots.length; i++) {
       const snap = snapshots[i];
       const restored = snap.origClone.cloneNode(true);
+      const liveFrag = snap.placeholder.getAttribute && snap.placeholder.getAttribute("data-bespoke-marp-fragment");
+      if (liveFrag != null) restored.setAttribute("data-bespoke-marp-fragment", liveFrag);
       if (snap.placeholder.parentNode) {
         snap.placeholder.parentNode.replaceChild(restored, snap.placeholder);
         snap.placeholder = restored;
@@ -4638,6 +4769,8 @@ export function hydrateSvgMarks(svgEl, hostEl = null, grammarOverrides = null) {
       replacement.__pfPinned = true;
       replacement.setAttribute("data-pf-mark-generated", "1");
       copyPassthroughAttrs(a, replacement);
+      const liveFrag = snap.placeholder.getAttribute && snap.placeholder.getAttribute("data-bespoke-marp-fragment");
+      if (liveFrag != null) replacement.setAttribute("data-bespoke-marp-fragment", liveFrag);
       snap.placeholder.parentNode.replaceChild(replacement, snap.placeholder);
       snap.placeholder = replacement;
     }
@@ -4835,13 +4968,23 @@ export function createCanvasMarks(ctx, hostEl = null, grammarOverrides = null) {
         }, hypot2(x2 - x1, y2 - y1));
       } else if (sp.closedPts) {
         const pts = sp.closedPts;
+        let perim = 0;
+        if (a.pathLength === "1") {
+          if (sp.__perim == null) {
+            let p = 0;
+            for (let i = 2; i < pts.length; i += 2) p += hypot2(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]);
+            if (pts.length >= 4) p += hypot2(pts[0] - pts[pts.length - 2], pts[1] - pts[pts.length - 1]);
+            sp.__perim = p;
+          }
+          perim = sp.__perim;
+        }
         doFillStroke((mode) => {
           ctx.beginPath();
           ctx.moveTo(pts[0] + offX, pts[1] + offY);
           for (let i = 2; i < pts.length; i += 2) ctx.lineTo(pts[i] + offX, pts[i + 1] + offY);
           ctx.closePath();
           if (mode === "fill") ctx.fill(); else ctx.stroke();
-        }, 0);
+        }, perim);
       } else if (sp.segs) {
         const segs = sp.segs;
         doFillStroke(() => {
@@ -4983,6 +5126,10 @@ export function mountMarkedDiagram(canvas, spec, grammarOverrides = null) {
   let marks = null;
   return mountDiagram(canvas, {
     ...spec,
+    onThemeChange() {
+      if (marks) marks.syncGrammar(grammarOverrides);
+      if (typeof spec.onThemeChange === "function") spec.onThemeChange();
+    },
     draw(ctx, W, H, state) {
       if (!marks) marks = createCanvasMarks(ctx, canvas, grammarOverrides);
       const G = marks.beginFrame(grammarOverrides);
@@ -5042,9 +5189,12 @@ export function mountMarkedSvg(svgEl, spec, grammarOverrides = null) {
   const pointer = { x: vbX + W * 0.5, y: vbY + H * 0.5, normX: 0.5, normY: 0.5, active: false };
 
   function renderOnce() {
-    const G = marks.frame(sceneGroup, grammarOverrides);
+    const G = typeof marks.reconcileFrame === "function"
+      ? marks.reconcileFrame(sceneGroup, grammarOverrides)
+      : marks.frame(sceneGroup, grammarOverrides);
     const t = cycle > 0 ? (elapsedMs / 1000) % cycle : elapsedMs / 1000;
     spec.draw(marks, W, H, { t, elapsedMs, cycle, paused, pointer, P: G.P, G, marks, sceneGroup });
+    if (typeof marks.endFrame === "function") marks.endFrame();
   }
 
   function tick(now) {
@@ -5076,8 +5226,13 @@ export function mountMarkedSvg(svgEl, spec, grammarOverrides = null) {
     ? new IntersectionObserver((entries) => {
         for (const e of entries) {
           inView = e.isIntersecting;
-          if (inView) schedule();
-          else if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; lastNow = null; }
+          if (inView) {
+            if (!paused && cycle > 0) schedule();
+          } else if (rafId) {
+            window.cancelAnimationFrame(rafId);
+            rafId = 0;
+            lastNow = null;
+          }
         }
       }, { threshold: 0.05 })
     : null;
@@ -5098,7 +5253,10 @@ export function mountMarkedSvg(svgEl, spec, grammarOverrides = null) {
     pointer.active = false;
     if (paused || cycle === 0) renderOnce();
   };
-  const onTheme = () => renderOnce();
+  const onTheme = () => {
+    marks.syncGrammar(grammarOverrides);
+    renderOnce();
+  };
 
   svgEl.addEventListener?.("pointermove", onMove);
   svgEl.addEventListener?.("pointerleave", onLeave);

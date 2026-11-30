@@ -292,8 +292,22 @@ try {
   for (const [index, page] of (await browser.pages()).entries()) await page.screenshot({ path: join(output, `runtime-failure-${index}.png`) }).catch(() => {});
   throw error;
 } finally {
-  await browser.close();
-  await preview?.close();
-  server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
-  await rm(temporary, { recursive: true, force: true });
+  let closeTimer;
+  const proc = browser.process();
+  await Promise.race([
+    browser.close().catch(() => {}),
+    new Promise(resolve => {
+      closeTimer = setTimeout(() => {
+        try { proc?.kill('SIGKILL'); } catch {}
+        resolve();
+      }, 3000);
+      closeTimer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(closeTimer));
+  await preview?.close().catch(() => {});
+  await new Promise(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  }).catch(() => {});
+  await rm(temporary, { recursive: true, force: true }).catch(() => {});
 }

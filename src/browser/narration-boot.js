@@ -4,8 +4,12 @@
 
   // Pass pointer events through non-interactive __videoCtl stage iframes so clicking/scrolling
   // any part of an embedded SVG stage counts as interacting with the parent slide.
+  const boundStageFrames = new WeakSet();
   function passThroughStageFrames(root = document) {
-    for (const frame of root.querySelectorAll('svg[data-marpit-svg] iframe')) {
+    const frames = root === document
+      ? document.querySelectorAll('svg[data-marpit-svg] iframe')
+      : root?.querySelectorAll?.('iframe') ?? [];
+    for (const frame of frames) {
       if (frame.hasAttribute('data-interactive')) continue;
       const syncFrame = () => {
         try {
@@ -16,10 +20,16 @@
         } catch {}
       };
       syncFrame();
-      frame.addEventListener('load', syncFrame, { passive: true });
+      if (!boundStageFrames.has(frame)) {
+        boundStageFrames.add(frame);
+        frame.addEventListener('load', syncFrame, { passive: true });
+      }
     }
   }
   passThroughStageFrames();
+  window.addEventListener('xarp-slide-patched', event => {
+    passThroughStageFrames(event.detail?.section || document);
+  });
 
   function readNarrationMeta() {
     try {

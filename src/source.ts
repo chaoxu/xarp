@@ -40,12 +40,20 @@ export function parseSource(source: string): SourceDocument {
   const frontmatterText = source.slice(0, frontmatterEnd).replace(/^---[^\n]*\n/, '').replace(/(?:^|\n)(?:---|\.\.\.)[^\n]*(?:\n)?$/, '');
   const frontmatter = (frontmatterText ? yaml.load(frontmatterText) : {}) ?? {};
   requireValue(typeof frontmatter === 'object' && !Array.isArray(frontmatter), 'Front matter must be a YAML mapping');
-  let theme = typeof (frontmatter as Record<string, unknown>).theme === 'string' ? (frontmatter as Record<string, string>).theme : undefined;
+  const fm = frontmatter as Record<string, unknown>;
+  const hasHeadingDividerDirective = (record: Record<string, unknown>) =>
+    Object.entries(record).some(([key, value]) =>
+      /^_?headingdivider$/i.test(key) && value !== undefined && value !== null && value !== false && value !== 0);
+  let theme = typeof fm.theme === 'string' ? fm.theme : undefined;
+  let hasHeadingDivider = hasHeadingDividerDirective(fm);
   const colorScheme = mapping.colorScheme;
   for (const comment of mapping.comments) {
     try {
       const directives = yaml.load(comment) as Record<string, unknown> | undefined;
-      if (typeof directives?.theme === 'string') theme = directives.theme;
+      if (directives && typeof directives === 'object' && !Array.isArray(directives)) {
+        if (typeof directives.theme === 'string') theme = directives.theme;
+        if (hasHeadingDividerDirective(directives)) hasHeadingDivider = true;
+      }
     } catch { /* Speaker notes need not be YAML. */ }
   }
   requireValue(colorScheme === undefined || isColorScheme(colorScheme), `Unknown color scheme: ${String(colorScheme)}`);
@@ -72,7 +80,7 @@ export function parseSource(source: string): SourceDocument {
   for (const [index, slide] of slides.entries()) {
     if (!slide.explicitId && explicitIds.has(slide.id)) slide.id = `@slide-${index + 1}`;
   }
-  const editingError = /(?:^|[\n<])\s*(?:!--\s*)?headingDivider\s*:/i.test(source)
+  const editingError = hasHeadingDivider
     ? 'Source editing does not support headingDivider. Use thematic breaks between slides.' : undefined;
   return { source, revision: hash(source), frontmatter: frontmatter as Record<string, unknown>, prefix, slides, theme, colorScheme, editingError };
 }
